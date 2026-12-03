@@ -1,0 +1,67 @@
+==============================================================================
+  HARMONIC DISTORTION MEASUREMENT                          2026-12-02 21:59:27
+==============================================================================
+  Device      : RIGOL TECHNOLOGIES,MSO5104,DEMO00000001,00.01.03.00.03
+  Channel     : CH1   AC coupling, BW limit 20M, probe x1, 500 mV/div
+  Acquisition : HRES  averages=1  WORD format
+  Record      : 100000 points @ 1 MSa/s  = 100 ms  (99.7 cycles)
+  Resolution  : 10 Hz/bin   window: blackmanharris   band: 0 Hz - 500 kHz
+------------------------------------------------------------------------------
+  FUNDAMENTAL
+    f0          997.3 Hz
+    V1          1.131 Vrms   (1.6 Vpk)
+    DC          2.887 mV
+    Vpp / Vrms  3.197 V / 1.131 Vrms   crest=1.413
+
+  DISTORTION (FFT method)
+    THD   (F)    0.26322 %      -51.59 dB
+    THD   (R)    0.26322 %
+    THD+N (F)    0.26342 %      -51.59 dB
+    SINAD          51.59 dB
+    SNR            85.07 dB   (noise floor; harmonics and spurs excluded)
+    ENOB            8.28 bit
+    SFDR           53.00 dBc  @ 2.992 kHz
+    Noise     63.13 uVrms  (89.28 nV/rtHz)
+    Worst harmonic H3 @ 2.992 kHz  -53.00 dBc
+
+  DISTORTION (sine fit, 100000 samples, 20 harmonics)
+    f0        997.300001 Hz
+    THD   (F)    0.26322 %      -51.59 dB
+    THD+N (F)    0.26374 %      -51.58 dB
+    SINAD          51.58 dB      ENOB 8.28 bit
+    SNR            75.61 dB   (residual 187.6 uVrms: noise + spurs)
+------------------------------------------------------------------------------
+  HARMONIC TABLE
+     #    Frequency         Vrms        dBc         %     Phase  Note
+    ------------------------------------------------------------------------
+    1      997.3 Hz      1.131 V       0.00   100.000       0.0
+    2     1.995 kHz     1.424 mV     -58.00    0.1259     -55.6    fit  -58.00 dBc
+    3     2.992 kHz     2.533 mV     -53.00    0.2239      51.6    fit  -53.00 dBc
+    4     3.989 kHz     283.9 uV     -72.01    0.0251     158.8    fit  -71.99 dBc
+    5     4.987 kHz     567.2 uV     -66.00    0.0501     -94.1    fit  -66.00 dBc
+    6     5.984 kHz     1.027 uV    -120.84    0.0001     136.7    fit -127.76 dBc
+    7     6.981 kHz     142.2 uV     -78.02    0.0126     -59.6    fit  -78.00 dBc
+    8     7.978 kHz     1.074 uV    -120.45    0.0001      -7.6    fit -144.30 dBc
+    9     8.976 kHz     1.001 uV    -121.06    0.0001     165.5    fit -135.40 dBc
+    10    9.973 kHz     426.1 nV    -128.48    0.0000     132.5    fit -136.33 dBc
+    11    10.97 kHz     1.506 uV    -117.52    0.0001     -21.4    fit -128.37 dBc
+    12    11.97 kHz     586.8 nV    -125.70    0.0001     136.7    fit -140.30 dBc
+    13    12.96 kHz     817.3 nV    -122.82    0.0001    -140.2    fit -130.77 dBc
+    14    13.96 kHz     744.8 nV    -123.63    0.0001      58.9    fit -134.04 dBc
+    15    14.96 kHz     799.3 nV    -123.02    0.0001     -89.1    fit -135.30 dBc
+    16    15.96 kHz     1.021 uV    -120.90    0.0001     -80.8    fit -133.47 dBc
+    17    16.95 kHz     1.081 uV    -120.40    0.0001       3.4    fit -141.50 dBc
+    18    17.95 kHz     597.6 nV    -125.54    0.0001     176.6    fit -138.50 dBc
+    19    18.95 kHz     961.4 nV    -121.41    0.0001      92.6    fit -139.53 dBc
+    20    19.95 kHz     799.8 nV    -123.01    0.0001     -27.4    fit -134.86 dBc
+
+  LARGEST PEAKS (fundamental excluded; harmonics included -> SFDR)
+         2.992 kHz     2.533 mV     -53.00 dBc
+         1.995 kHz     1.424 mV     -58.00 dBc
+         4.987 kHz     567.2 uV     -66.00 dBc
+         3.989 kHz     283.9 uV     -72.01 dBc
+         6.981 kHz     142.2 uV     -78.02 dBc
+          50.03 Hz     176.9 uV     -76.12 dBc
+------------------------------------------------------------------------------
+  LIMIT  THD <= 1 %   ->   PASS  (measured 0.26322 %)
+==============================================================================

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rigol-thd"
+version = "2.1.0"
+description = "Harmonic distortion measurement with a Rigol MSO5000 (MSO5104): THD, THD+N, SINAD, SNR, ENOB, SFDR"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.22"]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.5"]
+visa = ["pyvisa>=1.13", "pyvisa-py>=0.7"]
+all  = ["matplotlib>=3.5", "pyvisa>=1.13", "pyvisa-py>=0.7"]
+
+[project.scripts]
+rigol-thd = "rigol_thd.cli:main"
+
+[tool.setuptools]
+packages = ["rigol_thd"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+# data/*.npz  = recordings bundled so the program runs without an
+#               oscilloscope;  locales/*.json = the translations.
+rigol_thd = ["data/*.npz", "locales/*.json"]

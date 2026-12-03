@@ -1,0 +1,6 @@
+numpy>=1.22
+# Optional:
+matplotlib>=3.5     # charts and the desktop GUI
+pyvisa>=1.13        # USB-TMC / VXI-11 connections (not needed over LAN)
+pyvisa-py>=0.7      # pyvisa's pure-Python backend (when NI-VISA is absent)
+# PDF reports need nothing extra: the writer is part of the package.

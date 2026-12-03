@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Measurement output (whatever --out writes)
+*_trend.csv
+measurements/
+output/
+out/
+
+# Stored settings (machine specific; holds the instrument's IP address)
+settings.json
+.config/
+
+# Editor / operating system
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# NOTE: rigol_thd/data/*.npz has to stay tracked -- those are the bundled
+# demo recordings that let the program run without an oscilloscope
+# (tools/make_demo_data.py produces them).  The same goes for
+# rigol_thd/locales/*.json, the translations.

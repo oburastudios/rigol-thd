@@ -1,0 +1,36 @@
+[Unit]
+Description=rigol-thd harmonic distortion measurement server
+Documentation=file:/opt/rigol-thd/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rigolthd
+Group=rigolthd
+Environment=PYTHONPATH=/opt/rigol-thd
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/default/rigol-thd
+WorkingDirectory=/var/lib/rigol-thd
+# $LANG_OPT and $EXTRA are unquoted on purpose: systemd splits them into
+# words, and an empty one simply disappears.
+ExecStart=/usr/bin/python3 -m rigol_thd --web $PORT --bind $BIND --profile $PROFILE $LANG_OPT $EXTRA
+Restart=on-failure
+RestartSec=5
+# A Pi 2 has four cores; stop BLAS taking all of them so the interface
+# stays responsive
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+
+# least privilege
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/rigol-thd
+
+[Install]
+WantedBy=multi-user.target

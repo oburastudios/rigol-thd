@@ -1,0 +1,235 @@
+# Changelog
+
+Version numbers follow [Semantic Versioning](https://semver.org/).
+
+## [2.1.0]
+
+### Added
+- **Windows support.** The command line, the web interface, the desktop
+  window and every report format run on Windows 10 and 11.
+  - `rigol-thd.cmd` takes the same options as `./rigol-thd`, and
+    `rigol-thd-web.cmd` starts the interface and a browser from a
+    double-click.
+  - `deploy/windows/install_task.ps1` registers a scheduled task (the
+    counterpart of the systemd unit), optionally at boot as SYSTEM, and
+    removes it again with `-Remove`.
+  - Settings and extra languages live in
+    `%APPDATA%\rigol-thd\`; `RIGOL_THD_STATE` still overrides it.
+  - The PDF report finds the fonts Windows ships (Segoe UI, Calibri, Arial,
+    Tahoma, Verdana), whose bold files are named differently from the Unix
+    ones, so reports no longer fall back to Courier.
+  - The desktop window asks Windows for the display scale and tells Tk about
+    it, so it is neither blurred nor undersized at 125 % or 150 %.
+  - A `README.md` section on installing, starting, automatic start-up, where
+    the files are kept and what differs from Linux.
+- `rigol_thd/platformsupport.py` gathers every per-system difference —
+  configuration directory, font locations, memory detection, TCP keepalive,
+  console encoding, DPI awareness and restarting — and each function takes
+  the platform as an argument, so both branches are testable from either
+  system.
+- `tests/test_platform.py`: 51 checks over those branches -- including the
+  whole Windows restart (spawn a replacement, exit, take the port back),
+  driven on this machine with the platform forced to "win32", and a check
+  that no module imports a Unix-only library.
+
+### Fixed
+- **The Restart button could not work on Windows.** `os.execv` there starts a
+  new process rather than replacing the current one, mangles arguments
+  containing spaces, and cannot run an installed `rigol-thd.exe` at all. The
+  command is now built per platform, and on Windows the listening socket is
+  closed and the replacement spawned explicitly.
+- **A redirected report crashed on Windows** (`rigol-thd.cmd --demo clean >
+  report.txt`): a redirected stream falls back to the console code page, which
+  has no box-drawing characters, "±" or "µ". The output streams are switched
+  to UTF-8 at start-up.
+- The keepalive timings were never applied on Windows, which configures them
+  through an ioctl rather than socket options; a pulled cable was noticed only
+  after the operating system's own two hours.
+- The hardware profile fell back to "desktop" on Windows because the memory
+  size was read from `/proc/meminfo` only; it now comes from
+  `GlobalMemoryStatusEx` there and from `sysconf` on macOS.
+- An uploaded `.npy` is copied to a temporary file under a name every
+  filesystem accepts; a name that is legal on Linux (`my:file.npy`) made the
+  copy fail on Windows with "Invalid argument". The name the user chose is
+  still what the error messages quote.
+- On Windows the port is probed before it is bound. `SO_REUSEADDR` has to
+  stay on, or a restart could not take the port back while the connection
+  that asked for it is still in TIME_WAIT -- but on Windows that same option
+  lets a second instance bind a port that is already being served, and the
+  two then split the incoming connections. The second start now stops with
+  "port ... is already being served by another program".
+
+## [2.0.0]
+
+### Added
+- **PDF reports, with no extra packages.** `--format pdf` (now part of the
+  default set), the `report.pdf` button in the web interface
+  (`GET /api/download/pdf`), and the default format of **Save report...** in
+  the desktop window.
+  - `rigol_thd/pdfwriter.py` writes PDF 1.4 by hand: xref table, FlateDecode
+    streams, and TrueType embedding as a subsetted CIDFontType2/Identity-H
+    with a ToUnicode CMap, so accented characters survive anywhere.
+  - `rigol_thd/pdfreport.py` lays the report out and draws the spectrum and
+    the waveform as **vector** graphics straight from the measurement; a
+    typical file is ~60 KB and prints sharply at any size.
+  - With no TrueType font on the machine it falls back to the base-14 Courier
+    and folds text to ASCII. `RIGOL_THD_FONT` / `RIGOL_THD_FONT_BOLD` point it
+    at a font of your choice.
+- **Translation layer** (`rigol_thd/i18n.py`). Every user-visible string is
+  looked up by key; English (`en`) and Turkish (`tr`) ship with the package,
+  435 keys each.
+  - A new language is one JSON file dropped next to `settings.json`
+    (`~/.config/rigol-thd/locales/`, or `/var/lib/rigol-thd/locales/` under
+    the service) — no code change, no reinstall.
+  - A user file whose name matches a built-in one is merged **over** it key by
+    key, which is how to reword a single string without patching the package.
+  - Missing keys fall back to English, so a half-finished translation still
+    gives a working interface.
+  - `--lang CODE`, `RIGOL_THD_LANG` and the stored setting, in that order of
+    precedence; `--list-languages` prints what is installed and how complete
+    each one is.
+- **A language picker** in the top bar of the web interface and at the top of
+  the desktop window's left-hand panel. It stores the choice, so a restart
+  comes back in the same language. `GET /api/languages` and
+  `POST /api/settings {"language": "..."}` are the endpoints behind it.
+- `tests/test_i18n.py` (locale discovery, fallback, user overrides, coverage)
+  and `tests/test_pdf.py` (structure of the generated PDF, the font-fallback
+  path, the text actually extractable from the file).
+- `tests/run_all.py` runs every suite in turn and prints one summary.
+
+### Changed
+- **The whole program is in English**: identifiers, comments, docstrings, the
+  command-line help, the reports, both interfaces, the tests and the tools.
+  The user-visible text now comes from the locale files, so the Turkish
+  version is no longer the code — it is `tr.json`.
+- The bundled data sets were renamed and regenerated: `temiz`/`amfi`/
+  `kirpik`/`gurultulu` became `clean`/`amp`/`clipped`/`noisy`. Their titles
+  and descriptions follow the selected language. The expected values are
+  unchanged.
+- `--format` now defaults to `txt,csv,json,pdf,png,html`.
+- `tests/test_web_params.py` additionally checks that every `{{marker}}` in
+  the page template resolves and that every shipped locale defines every key
+  English does, so an untranslated new string fails the test.
+- The documentation (`README.md`, `CHANGELOG.md`, `deploy/`, `examples/`) is
+  English only. `/etc/default/rigol-thd` gained `LANG_OPT=`, and the installer
+  creates `/var/lib/rigol-thd/locales/`.
+- The hardware description ("…, 4 cores") is translated too.
+
+### Fixed
+- `webapp.analyze_file` named the uploaded file after its temporary copy, so
+  an error about an NPY with no sample rate pointed at `rigol-thd-5667.npy`
+  instead of the file the user picked.
+- `i18n.has()` returned False for every key before a language had been
+  selected; it now loads the default language first.
+- A user locale file could not override a built-in one: the English strings
+  were cached once at start-up and reused as the table itself.
+- The demo descriptions stayed in the first language used, because the list
+  was cached at module level without the language as part of the key.
+- The chart axis labels in the browser showed their raw keys
+  (`plot.frequency`, `plot.level`, `plot.time`).
+- **A late block terminator killed a healthy link.** The trailing LF of a
+  waveform block sometimes arrives after the data; the wait for it timed out
+  and the transport declared the socket dead, although nothing was wrong with
+  it. A timeout at that point is now tolerated (only a real socket error
+  counts), and the LF that turns up later is skipped instead of being read as
+  the answer to the next query. `tests/test_faults.py` covers it.
+- **Disconnect did not stop a continuous measurement.** The worker thread kept
+  measuring on the closed link, reconnected on its own, and went on publishing
+  results after the user had disconnected. `disconnect()` now signals the
+  worker and waits for it. `tests/test_faults.py` covers it.
+- A waveform containing NaN or infinity ended in "cannot convert float NaN to
+  integer" from deep inside the FFT; it is now a clear message naming how many
+  samples are bad.
+- A signal with no fundamental (pure DC, a dead probe) was reported as a
+  three-figure THD with no hint that the number is meaningless. The report now
+  carries a warning when the fundamental is below 5 % of the AC RMS.
+- `GET /api/download/png` answered `500` instead of `503` when matplotlib was
+  missing or unusable.
+- The desktop window ignored the hardware profile, so on a Raspberry Pi it
+  could try to read 200 M points and run out of memory. `--profile` now
+  applies to the memory depth, the read size and the sine-fit limit there too.
+
+## [1.2.0]
+
+### Added
+- **Data sets shipped with the package** (`rigol_thd/data/`): the whole
+  program runs with no oscilloscope. `--demo`, `--list-demos`, the
+  `demo:<name>` address and a data-set menu in the web interface. Four
+  recordings.
+  - They are stored as the raw ADC codes the instrument returns, and go
+    through the same code→volt conversion the real driver uses.
+  - The expected THD values were produced **independently** of the FFT path,
+    by integrating the Fourier series directly over one cycle.
+  - The seeds are fixed; `tools/make_demo_data.py` reproduces them bit for
+    bit.
+- **Recovery from broken transfers**: per-block retries (`--retries`, default
+  2), reconnection and protocol resynchronisation. In RAW mode the transfer
+  resumes at the interrupted block rather than starting over.
+- After every recovery the scale factors (`xinc/yinc/yorigin/yreference`) are
+  read again and compared; if they moved, the measurement is abandoned rather
+  than stitching two different captures together.
+- `--max-fail`: a limit on consecutive failed measurements in `--watch` mode.
+  The waits grow (1×…16× the interval, at most 60 s) and go back to normal
+  when the link returns.
+- The oscilloscope settings are applied again when an instrument comes back
+  after a power cut.
+- `SO_KEEPALIVE` and TCP keepalive: a dead link is no longer waited on
+  forever.
+- A link-warning strip, a **Reconnect** button and the `/api/reconnect`
+  endpoint in the web interface.
+- `transfer_recoveries` and `reconnects` in the metadata, written to the JSON
+  and CSV output as well.
+- `tests/mock_mso5000.py`: a fake MSO5000 SCPI server that can inject faults
+  (close, TCP RST, short block, hang, stream slip).
+- `tests/test_faults.py` and `tests/test_demo.py`; `--selftest` now checks the
+  data sets too.
+- **Every measurement parameter the command line takes can be set from the
+  web interface**: an advanced-settings panel (instrument setup, analysis,
+  dropout recovery, continuous measurement) and analysis from a file. All of
+  it is stored permanently.
+- `POST /api/upload`: analysing a `.csv` / `.npy` file picked in the browser
+  (what `--from-csv` / `--from-npy` / `--fs` do), 64 MB at most.
+- A **Restart** button and `POST /api/restart` in the web interface: the
+  program re-executes itself with `os.execv` (the PID does not change, so it
+  is independent of systemd's `Restart=` policy) and the page refreshes once
+  the server is back. `--no-restart` turns it off (the endpoint then returns
+  `403`).
+- `tests/test_web_params.py` (does every option have a control?) and
+  `tests/test_web_apply.py` (does a value sent really change the result?).
+- `tests/test_restart.py`: the restart really applies to the process, and
+  `--no-restart` really disables it.
+
+### Fixed
+- Every `OSError` is now wrapped in `ScopeError`/`ScopeLinkError`; raw
+  `BrokenPipeError` / `ConnectionResetError` used to leak to callers.
+- File upload hung in the web interface: `do_POST` consumed the request body
+  as JSON and `/api/upload` then tried to read the same body again.
+- `--sim "h3=-60"` (without the leading `sim:`) silently ignored the
+  parameters; it is now accepted, and an invalid parameter is an explicit
+  error.
+
+## [1.1.0]
+
+### Added
+- The oscilloscope's IP address can be set from the web interface; the
+  address and the measurement settings are stored permanently
+  (`rigol_thd/settings.py`, written atomically).
+- A list of recently used addresses and a "connect at start-up" option.
+- Raspberry Pi appliance mode: hardware profile detection, a systemd service,
+  `deploy/install_pi.sh`.
+
+### Fixed
+- The `--profile` limits are applied even when `--auto` is not used.
+- Engineering-unit formatting in the web interface was wrong for whole
+  numbers (1000 Hz → "1 Hz").
+- Aspect-ratio feedback in the chart heights.
+
+## [1.0.0]
+
+- First release: THD (F/R), THD+N, SINAD, SNR, ENOB, SFDR, the harmonic and
+  spur tables, the noise floor.
+- Two independent methods: an FFT (windowed, Parseval-consistent) and a
+  least-squares harmonic sine fit in the time domain.
+- Command line, a Tkinter window, a web interface that needs no matplotlib,
+  and a Python API.
+- Reports: txt, csv, json, png, html; a trend log.

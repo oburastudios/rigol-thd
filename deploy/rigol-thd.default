@@ -1,0 +1,35 @@
+# /etc/default/rigol-thd  -  appliance-mode settings
+# After changing anything:  sudo systemctl restart rigol-thd
+
+# The port the web interface listens on
+PORT=8080
+
+# The address to bind to.  0.0.0.0 = anyone on the local network can reach
+# it.  The interface has NO authentication; on a network you do not trust,
+# set this to 127.0.0.1 and connect through an SSH tunnel.
+BIND=0.0.0.0
+
+# Performance profile: auto | pi1 | pi2 | pi3 | pi4 | desktop
+# "auto" recognises the hardware from /proc/device-tree/model.
+PROFILE=auto
+
+# Interface and report language.  Leave it empty to use whatever was last
+# chosen in the interface; write an option here to force one:
+#   LANG_OPT=--lang tr
+# "python3 -m rigol_thd --list-languages" prints what is installed.  To add
+# a language, drop a JSON file into /var/lib/rigol-thd/locales/ .
+LANG_OPT=
+
+# THE OSCILLOSCOPE'S IP ADDRESS IS NOT SET HERE.
+# Type it into the box at the top of the web interface and press
+# "Save settings"; it is stored in /var/lib/rigol-thd/settings.json.  When
+# the "connect at start-up" box is ticked, the service connects to that
+# address by itself every time it starts.
+#
+# Extra parameters (unquoted, separated by spaces):
+#   --scope <IP>        override the stored address (to force one)
+#   --connect           connect at start-up whatever the stored preference
+#   --trend <CSV>       append every measurement to this file
+#   --state-file <JSON> where the settings file lives
+#   --no-restart        hide the "Restart" button in the interface
+EXTRA=--trend /var/lib/rigol-thd/trend.csv
