@@ -399,6 +399,37 @@ def parse_excludes(items) -> list[tuple[float, float]]:
     return out
 
 
+
+
+def _eng_hz(hz: float) -> str:
+    """A frequency in the unit a reader expects, for the warnings."""
+    if hz >= 1e6:
+        return f"{hz / 1e6:.4g} MHz"
+    if hz >= 1e3:
+        return f"{hz / 1e3:.4g} kHz"
+    return f"{hz:.4g} Hz"
+
+
+def _flat_top_fraction(v: np.ndarray, band: float = 0.02) -> float:
+    """How much of the record sits within `band` of its extremes.
+
+    A clean sine spends 12.8 % of its samples within 2 % of its peaks; once
+    the tops are flattened that climbs past 30 %.  It is the only clipping
+    test that needs nothing from the instrument -- no code range, no offset
+    convention -- so it catches a clipped waveform whatever the format.
+    """
+    if v.size < 16:
+        return 0.0
+    hi, lo = float(v.max()), float(v.min())
+    amp = (hi - lo) / 2.0
+    if amp <= 0.0:
+        return 0.0
+    edge = band * amp
+    n = (int(np.count_nonzero(v >= hi - edge))
+         + int(np.count_nonzero(v <= lo + edge)))
+    return n / float(v.size)
+
+
 def analyze(
     v: np.ndarray,
     fs: float,
@@ -474,6 +505,19 @@ def analyze(
         kmax_ok = int((fs / 2) / f0)
         warnings.append(t("warn.above_nyquist", order=kmax_ok + 1,
                           nyquist=f"{fs / 2:.4g}"))
+
+    # Everything the harmonics need may fit under Nyquist and the record
+    # still be sampled too slowly: whatever the signal carries above fs/2 --
+    # a switching supply at 55 kHz, say -- folds back into the band and is
+    # indistinguishable from distortion there.  An oscilloscope has no
+    # anti-alias filter to stop it, so the only defence is sampling fast
+    # enough to leave that content where it is.  Six times the highest
+    # harmonic is what --oversample aims for; below four it is worth saying.
+    f_top = min(f0 * max_harmonic, fs / 2)
+    if f_top > 0 and fs / f_top < 4.0:
+        warnings.append(t("warn.low_sample_rate",
+                          ratio=f"{fs / f_top:.1f}",
+                          fmax=_eng_hz(f_top), nyquist=_eng_hz(fs / 2)))
 
     # -- fundamental and harmonic clusters -----------------------------
     fund_idx = _cluster_indices(nb, int(round(f0 / df)), hw)
@@ -606,13 +650,35 @@ def analyze(
     if meta:
         cmin, cmax = meta.get("code_min"), meta.get("code_max")
         cfs = meta.get("code_fullscale")
-        if cmin is not None and cmax is not None and cfs:
-            if cmin <= 1 or cmax >= cfs - 1:
-                warnings.append(t("warn.clipping"))
+        fmt = str(meta.get("format", "")).upper()
+        try:
+            vdiv = float(meta.get("ch_scale_v_div") or 0.0)
+        except (TypeError, ValueError):
+            vdiv = 0.0
+        # How much of the vertical window is in use.  The code range cannot
+        # answer that in WORD format: an MSO5000 puts codes that only span
+        # the screen into a 16-bit container, so (cmax - cmin) / 65535 comes
+        # out near zero however full the screen is -- and the matching
+        # "cmax >= 65534" test never fires, however hard the signal clips.
+        # Volts against V/div is unambiguous: the screen is 8 divisions.
+        codes_usable = (cmin is not None and cmax is not None and cfs
+                        and (fmt.startswith("BYTE") or cfs <= 255))
+        span = None
+        if vdiv > 0:
+            span = vpp / (8.0 * vdiv)
+        elif codes_usable:
             span = (cmax - cmin) / cfs
-            if span < 0.25:
-                warnings.append(t("warn.low_adc_span",
-                                  percent=f"{span * 100:.0f}"))
+        if span is not None and span < 0.25:
+            warnings.append(t("warn.low_adc_span",
+                              percent=f"{span * 100:.0f}"))
+
+        clipped = span is not None and span >= 0.98
+        if not clipped and codes_usable:
+            clipped = cmin <= 1 or cmax >= cfs - 1
+        if not clipped:
+            clipped = _flat_top_fraction(vv) >= 0.22
+        if clipped:
+            warnings.append(t("warn.clipping"))
         at = str(meta.get("acq_type", "")).upper()
         if at.startswith("NORM"):
             warnings.append(t("warn.normal_acq"))

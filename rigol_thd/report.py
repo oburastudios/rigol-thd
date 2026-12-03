@@ -57,6 +57,22 @@ def _pad(labels: list[str]) -> int:
 
 
 # --------------------------------------------------------------------------
+
+def acquisition_text(meta: dict) -> str:
+    """The acquisition line, with the averages only where they mean one.
+
+    An MSO5000 keeps its ``:ACQuire:AVERages`` setting whatever the mode is,
+    so printing "averages=2" beside HRES read as if the data had been
+    averaged twice -- while HRES does not average acquisitions at all.
+    """
+    atype = str(meta.get("acq_type", "?"))
+    fmt = meta.get("format", "?")
+    if atype.upper().lstrip(":").startswith("AVER"):
+        return t("report.acquisition_value", type=atype,
+                 averages=_f(meta.get("acq_averages"), "", 3), format=fmt)
+    return t("report.acquisition_value_plain", type=atype, format=fmt)
+
+
 def format_text(r: ThdResult, meta: dict | None = None, *,
                 limit: float | None = None, width: int = 78) -> str:
     meta = meta or {}
@@ -83,11 +99,7 @@ def format_text(r: ThdResult, meta: dict | None = None, *,
             bwlimit=meta.get("ch_bwlimit", "?"),
             probe=_f(meta.get("ch_probe"), "", 3),
             vdiv=eng(meta.get("ch_scale_v_div"), "V")))
-        add(f"  {hdr[2]:<{w}} : " + t(
-            "report.acquisition_value",
-            type=meta.get("acq_type", "?"),
-            averages=_f(meta.get("acq_averages"), "", 3),
-            format=meta.get("format", "?")))
+        add(f"  {hdr[2]:<{w}} : " + acquisition_text(meta))
     add(f"  {hdr[3]:<{w}} : " + t(
         "report.record_value", points=r.n, rate=eng(r.fs, "Sa/s"),
         duration=eng(r.duration, "s"), cycles=f"{r.cycles:.1f}"))
@@ -433,10 +445,7 @@ def write_html(r: ThdResult, path: str, meta: dict | None = None,
          f"CH{meta.get('channel', '?')} / {meta.get('ch_coupling', '?')} "
          f"/ BW {meta.get('ch_bwlimit', '?')} / "
          f"{eng(meta.get('ch_scale_v_div'), 'V')}/div"),
-        (t("report.acquisition"),
-         t("report.acquisition_value", type=meta.get("acq_type", "?"),
-           averages=_f(meta.get("acq_averages"), "", 3),
-           format=meta.get("format", "?"))),
+        (t("report.acquisition"), acquisition_text(meta)),
         (t("report.record"),
          t("report.record_value", points=r.n, rate=eng(r.fs, "Sa/s"),
            duration=eng(r.duration, "s"), cycles=f"{r.cycles:.1f}")),

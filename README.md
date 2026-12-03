@@ -2,6 +2,7 @@
 
 **Harmonic distortion measurement for Rigol MSO5000 series oscilloscopes**
 
+[![tests](https://github.com/oburastudios/rigol-thd/actions/workflows/tests.yml/badge.svg)](https://github.com/oburastudios/rigol-thd/actions/workflows/tests.yml)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/core%20dependency-numpy%20only-orange)](requirements.txt)
@@ -22,7 +23,7 @@ Four recordings with documented expected values come with the package, so the
 whole path — analysis, reports, web interface — runs with no hardware at all:
 
 ```bash
-git clone <repository-url> && cd rigol-thd
+git clone https://github.com/oburastudios/rigol-thd.git && cd rigol-thd
 pip install numpy
 ./rigol-thd --demo                       # measure a bundled recording
 ./rigol-thd --list-demos                 # which recordings are there?
@@ -644,7 +645,7 @@ starts by itself at boot. You reach the interface with a browser from a phone
 or a laptop; the Pi needs no screen.
 
 ```bash
-git clone <repository-url> /tmp/rigol-thd    # or copy the directory to the Pi
+git clone https://github.com/oburastudios/rigol-thd.git /tmp/rigol-thd   # or copy the directory to the Pi
 cd /tmp/rigol-thd
 sudo ./deploy/install_pi.sh
 ```
@@ -1278,6 +1279,6 @@ need them. The PDF report needs nothing at all beyond the standard library.
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for the details.
+MIT, Copyright (c) 2026 Emre Kocaşallı — see [LICENSE](LICENSE) for the details.
 
 Change history: [CHANGELOG.md](CHANGELOG.md).

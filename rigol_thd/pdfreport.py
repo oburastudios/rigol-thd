@@ -19,7 +19,7 @@ import numpy as np
 from .analysis import ThdResult
 from .i18n import current_meta, t
 from .pdfwriter import A4, PdfDocument, find_font
-from .report import eng
+from .report import acquisition_text, eng
 
 # -- palette (same hues the web interface uses, on white paper) -----------
 INK = (0.10, 0.10, 0.11)
@@ -432,10 +432,7 @@ def build_pdf(r: ThdResult, path: str, *, meta: dict | None = None,
             bwlimit=meta.get("ch_bwlimit", "?"),
             probe=f"{meta.get('ch_probe', 1)}",
             vdiv=eng(meta.get("ch_scale_v_div"), "V"))))
-        rows.append((t("report.acquisition"), t(
-            "report.acquisition_value", type=meta.get("acq_type", "?"),
-            averages=meta.get("acq_averages", "-"),
-            format=meta.get("format", "?"))))
+        rows.append((t("report.acquisition"), acquisition_text(meta)))
     rows += [
         (t("report.record"), t(
             "report.record_value", points=f"{r.n:,}", rate=eng(r.fs, "Sa/s"),

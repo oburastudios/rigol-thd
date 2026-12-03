@@ -2,6 +2,63 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.2.0]
+
+### Added
+- **A warning when the sample rate is too low for the band.** Every harmonic
+  can sit comfortably under Nyquist while the record is still sampled too
+  slowly: whatever the signal carries above fs/2 -- a 55 kHz switching
+  supply, say -- folds back into the audio band and is indistinguishable
+  from distortion there. An oscilloscope has no anti-alias filter, so the
+  only defence is sampling fast enough to leave that content where it is.
+  The report now says so, with the ratio, the top harmonic and Nyquist,
+  below four times (`--oversample` aims for six). It showed up on a real
+  measurement: 20 kSa/s for 20 harmonics of 386 Hz = 2.6x, and a spur
+  cluster that had been sitting at 53-56 kHz appeared at 1.5-4.7 kHz
+  instead, at -59 to -63 dBc.
+- `tests/test_warnings.py` covers it, including that it is not confused with
+  harmonics past Nyquist, and that the bundled data sets stay quiet.
+
+## [2.1.2]
+
+### Added
+- Continuous integration (`.github/workflows/tests.yml`): the self-test and
+  the whole suite on **Linux and Windows**, Python 3.9 and 3.13. The Windows
+  jobs are the point -- the per-system code can only be forced into its
+  Windows branches locally, and there it runs on the real thing.
+
+### Changed
+- The licence names its holder, and the packaging metadata carries the
+  project's repository address.
+
+### Fixed
+- **"HRES averages=2" in the report header read as if the data had been
+  averaged.** An MSO5000 keeps its `:ACQuire:AVERages` setting whatever the
+  acquisition mode is, and HRES does not average acquisitions at all. The
+  number is now printed only in AVERages mode, in all three reports (text,
+  HTML, PDF).
+
+## [2.1.1]
+
+### Fixed
+- **Clipping went unnoticed in WORD format, which is the default.** The
+  check compared the reported ADC codes against the size of their container
+  (`2^(8*itemsize)-1`, so 65535), but an MSO5104 asked for WORD puts codes
+  that span the screen alone into those 16 bits. `cmax >= 65534` therefore
+  never came true, however hard the signal clipped -- precisely the warning
+  you need while driving an amplifier towards its limit. Clipping is now
+  found three ways: the signal filling the vertical window, the ADC codes
+  where they can be trusted (BYTE), and a flat-top test on the samples that
+  needs nothing from the instrument and also catches a one-sided clip in the
+  middle of the screen.
+- **"only 0% of the ADC range is used"** came from the same assumption: a
+  250 mVpp signal at 50 mV/div fills 63 % of the window and was reported as
+  0 %. The figure now comes from the signal against the vertical window
+  (V/div x 8 divisions), and the message says so.
+- `tests/test_warnings.py`: both cases with the instrument's real numbers,
+  the flat-top margin against a clean sine, and the four bundled data sets
+  as the control group.
+
 ## [2.1.0]
 
 ### Added

@@ -21,6 +21,7 @@ ROOT = os.path.dirname(HERE)
 #: Slowest last, so a quick mistake surfaces quickly.
 ORDER = [
     "test_platform.py",
+    "test_warnings.py",
     "test_i18n.py",
     "test_demo.py",
     "test_pdf.py",
