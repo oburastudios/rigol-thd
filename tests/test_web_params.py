@@ -165,6 +165,16 @@ def main() -> int:
               f"{'' if ok else '  !! missing: ' + ', '.join(cov['missing'][:5])}")
     set_language("en")
 
+    # the header shows the running version, and /api/state reports it
+    from rigol_thd import __version__
+    from rigol_thd.webpage import render
+    page = render(languages=[])
+    ok = (f">v{__version__}<" in page and "<!--VERSION-->" not in page
+          and '"version": __version__' in WEBAPP)
+    fails += 0 if ok else 1
+    print(f"\n  {'OK  ' if ok else 'FAIL'}  the version is shown "
+          f"(v{__version__}) and reported by /api/state")
+
     print("=" * 76)
     print("every parameter can be set from the interface" if not fails
           else f"{fails} problem(s) found")

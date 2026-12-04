@@ -27,7 +27,7 @@ PROFILES: dict[str, dict] = {
     ),
     "pi3": dict(
         label="Raspberry Pi 3 / Zero 2 (Cortex-A53 x4)",
-        max_mem=1_000_000, sinefit=True, sinefit_max=131_072,
+        max_mem=1_000_000, sinefit=True, sinefit_max=65_536,
         cycles=200, harmonics=20, spectrum_px=1100, wave_px=900,
     ),
     "pi4": dict(
@@ -87,13 +87,15 @@ def detect_profile() -> tuple[str, str]:
             name = "desktop"
 
     # Clamp by RAM: ten megapoints of float64 is 80 MB, and intermediate
-    # arrays push that to three or four times as much
+    # arrays push that to three or four times as much.  A 1 GB board shows
+    # only ~900 MiB (the GPU takes its share), so the pi2 cap starts below
+    # 800 -- with 1200 the Pi 3 never got its own profile.
     mb = _mem_mb()
     order = ["pi1", "pi2", "pi3", "pi4", "desktop"]
     cap = None
     if 0 < mb < 600:
         cap = "pi1"
-    elif 0 < mb < 1200:
+    elif 0 < mb < 800:
         cap = "pi2"
     elif 0 < mb < 2500:
         cap = "pi3"

@@ -707,7 +707,7 @@ sine-fit size and the chart resolution are capped to suit the board.
 |---|---|---|---|
 | `pi1` | Pi 1 / Zero (ARMv6) | 250 k | off |
 | `pi2` | Pi 2 (Cortex-A7 ×4) | 500 k | 65,536 samples |
-| `pi3` | Pi 3 / Zero 2 | 1 M | 131,072 samples |
+| `pi3` | Pi 3 / Zero 2 | 1 M | 65,536 samples |
 | `pi4` | Pi 4 / 5 / CM4 | 5 M | 262,144 samples |
 | `desktop` | PC | 10 M | 262,144 samples |
 

@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
+from . import __version__
 from .analysis import (DEFAULT_WINDOW, analyze, available_windows,
                        parse_excludes)
 from .i18n import current as current_language
@@ -521,6 +522,7 @@ class AppState:
                 "recoveries": self.recoveries,
                 "reconnects": self.reconnects,
                 "can_restart": ALLOW_RESTART,
+                "version": __version__,
                 "language": current_language(),
                 "profile": self.profile["name"],
                 "hardware": self.profile["hardware"],

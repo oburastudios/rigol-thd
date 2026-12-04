@@ -2,6 +2,23 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.2.3]
+
+### Fixed
+- **A Raspberry Pi 3 got the Pi 2 profile.** The RAM clamp put every
+  machine under 1200 MiB on `pi2`, but a 1 GB board reports only ~920 MiB
+  once the GPU has its share -- so the Pi 3 was held to 500,000 points.
+  The clamp now starts below 800 MiB. Measured on a Pi 3 Model B: a full
+  1,000,000-point analysis takes 1.6 s.
+- The `pi3` profile's sine fit is 65,536 samples instead of 131,072: on the
+  same Pi 3 the fit already takes 10 s at 65,536, and twice that per
+  measurement is too slow.
+
+### Added
+- The web interface shows the running version next to its title, and
+  `/api/state` reports it as `version` -- after an update or a restart the
+  page itself says which release is serving it.
+
 ## [2.2.2]
 
 ### Fixed

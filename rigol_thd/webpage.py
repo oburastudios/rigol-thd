@@ -33,6 +33,7 @@ def render(*, languages: list[dict] | None = None) -> str:
     """Return the page in the language that is currently selected."""
     from .i18n import current, current_meta, t
     from .i18n import available as available_languages
+    from . import __version__
 
     langs = languages if languages is not None else available_languages()
     meta = current_meta()
@@ -43,6 +44,7 @@ def render(*, languages: list[dict] | None = None) -> str:
             + ";</script>")
     out = _MARKER.sub(lambda m: _html.escape(t(m.group(1)), quote=True), PAGE)
     return (out.replace("<!--I18N-->", head)
+               .replace("<!--VERSION-->", _html.escape(__version__))
                .replace('<html lang="en"', f'<html lang="{current()}"'))
 
 
@@ -116,6 +118,8 @@ main{max-width:1240px;margin:0 auto;padding:18px 16px 56px}
  display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:9px;font-weight:680;
  font-size:1.02rem;letter-spacing:-.01em;margin-right:4px}
+.brand .ver{font-size:.72rem;font-weight:500;color:var(--mut);
+ letter-spacing:0;margin-left:2px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--faint);
  box-shadow:0 0 0 3px transparent;transition:background .2s,box-shadow .2s}
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--okbg)}
@@ -319,7 +323,8 @@ td:last-child{color:var(--mut);font-size:.78rem}
 
 <header class="topbar"><div class="topin">
   <h1 class="brand"><span class="dot" id="dot"></span>
-    <span class="t">{{web.app_title}}</span></h1>
+    <span class="t">{{web.app_title}}
+      <span class="ver mono" id="ver">v<!--VERSION--></span></span></h1>
   <input id="res" class="mono" style="min-width:218px" list="recent"
          placeholder="192.168.1.50" title="{{web.resource_tip}}"
          aria-label="{{web.resource_tip}}">
