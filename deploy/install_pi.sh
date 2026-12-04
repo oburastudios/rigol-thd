@@ -13,6 +13,12 @@ say(){ printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root:  sudo $0"
 [ -f "$SRC/rigol_thd/cli.py" ] || die "package not found: $SRC"
+# The copy below starts by removing $PREFIX/rigol_thd: run from a clone in
+# $PREFIX itself, that would delete the source before copying it.
+[ "$SRC" != "$(realpath -m "$PREFIX")" ] || die "the source is $PREFIX itself, which this script replaces.
+  Clone somewhere else and run it from there, e.g.:
+    git clone https://github.com/oburastudios/rigol-thd.git ~/rigol-thd
+    sudo bash ~/rigol-thd/deploy/install_pi.sh"
 
 MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
 say "Hardware: $MODEL"

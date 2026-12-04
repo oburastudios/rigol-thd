@@ -2,6 +2,18 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.2.2]
+
+### Fixed
+- `deploy/install_pi.sh` deleted its own source when run from a clone in
+  `/opt/rigol-thd` (the install directory): it removes the old package
+  before copying the new one, so the copy then failed with
+  `cp: cannot stat '/opt/rigol-thd/rigol_thd'`. It now refuses with a
+  message that says where to clone instead.
+- `deploy/install_pi.sh` and the `rigol-thd` launcher are executable again
+  in the repository (they had lost the bit), so `./deploy/install_pi.sh`
+  works from a clone.
+
 ## [2.2.1]
 
 ### Fixed
