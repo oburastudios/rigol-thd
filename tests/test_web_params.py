@@ -70,6 +70,7 @@ EXEMPT = {
     "--gen-freq": "the Level sweep card (frequency)",
     "--gen-source": "the Level sweep card (generator)",
     "--sweep-settle": "the Level sweep card (settle)",
+    "--sweep-scale": "the Level sweep card (vertical scale)",
 }
 
 #: The sweep options are not measurement settings: they have their own
@@ -77,6 +78,7 @@ EXEMPT = {
 SWEEP_FIELDS = {
     "--sweep-level": ("swa", "swb", "swn"), "--gen-freq": ("swf",),
     "--gen-source": ("swsrc",), "--sweep-settle": ("sws",),
+    "--sweep-scale": ("swscale",),
 }
 
 

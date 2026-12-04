@@ -917,7 +917,7 @@ come out with real text rather than the Courier fallback.
 | analysis | `--f0`, `--harmonics`, `--window`, `--kaiser-beta`, `--hp`, `--bw`, `--exclude F1:F2`, `--no-sinefit`, `--sinefit-max`, `--limit` | analysis parameters |
 | output | `--out`, `--format`, `--dark`, `--quiet`, `--json-stdout`, `--lang`, `--list-languages` | report files and language |
 | continuous | `--watch`, `--count`, `--trend` | repeated measurement and the trend log (a dropout does not stop it) |
-| level sweep | `--sweep-level START:STOP:STEPS`, `--gen-freq`, `--gen-source`, `--sweep-settle` | step the built-in generator and tell where each harmonic comes from |
+| level sweep | `--sweep-level START:STOP:STEPS`, `--gen-freq`, `--gen-source`, `--sweep-settle`, `--sweep-scale fixed\|follow` | step the built-in generator and tell where each harmonic comes from |
 | appliance mode | `--web [PORT]`, `--bind`, `--connect`, `--profile`, `--state-file`, `--no-restart`, `--benchmark` | Pi/web interface, hardware profile, settings file, restart button, speed test |
 
 `--format` takes: `txt, csv, json, pdf, png, html, wave, spectrum` (comma
@@ -976,6 +976,22 @@ compared with the fundamental's on log-log axes.
 | > 1 | grows faster than the signal; its dBc rises | a non-linearity that worsens with level, or clipping ahead |
 | in between | | more than one cause |
 
+**The vertical scale is held** for the whole sweep: it is set once, with
+the generator at the top level, and kept. That is what makes the slopes
+mean something. With the scale following each level, whatever is referred
+to the ADC's full scale (quantisation, the converter's own errors) grows
+with the signal as well, reads as slope ~1 and passes for the generator's.
+Held, quantisation stays put (slope ~0) and the converter's
+non-linearity grows faster than the signal (slope >= 2); only what comes
+in with the signal keeps slope ~1. The price is a smaller share of the ADC
+at the low levels, which is the very effect being separated. *Vertical
+scale: per level* (`--sweep-scale follow`) restores the old behaviour,
+with a note under the verdicts. A V/div typed in the measurement settings
+is used as the held scale.
+
+The verdicts need enough to go on: quantisation spurs are erratic in a
+short record, so use the profile's record length and five levels or more.
+
 A harmonic that is lost in the noise at a level (less than 15 dB above the
 noise of one FFT bin) is marked `*` and left out of the fit: the floor does
 not change with level, so it would pull the slope towards zero and make a
@@ -984,7 +1000,8 @@ lifts it clear.
 
 **In the web interface** the *Level sweep* card takes the generator (1 or
 2), the frequency, the start and stop levels in volts rms, the number of
-(logarithmic) steps and a settling time. Everything else (acquisition,
+(logarithmic) steps, a settling time and the vertical scale (held by
+default). Everything else (acquisition,
 averages, harmonics, band, sine fit) comes from the measurement settings.
 The chart shows H2, H3 and THD+N in dBc against the measured fundamental;
 below it are one sentence per harmonic, the table, and CSV/JSON downloads.

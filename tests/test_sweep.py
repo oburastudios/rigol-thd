@@ -91,6 +91,41 @@ def test_verdicts() -> None:
     v = verdicts(pts)
     check(v[2] == "mixed", "fixed + proportional H2 is mixed", v[2])
 
+    # A clean generator and an 8-bit ADC: all there is is quantisation.
+    # With the scale following the level it scales with the signal and
+    # passes for the generator's; with the scale held it does not.
+    def quant(scale):
+        sc = SimScope("sim:h2=-200,noise=2e-5,bits=8")
+        hold = scale == "fixed"
+
+        # (quantisation spurs are erratic in a short record: 200 cycles
+        # and five levels keep the verdict stable)
+        def setup(f0, autoscale):
+            sc.auto_setup(1, f0=f0, cycles=200, max_harmonic=10,
+                          max_mem=1_000_000, autoscale=autoscale)
+
+        def measure(f0):
+            setup(f0, not hold)
+            fs, v, meta = sc.read_waveform(1)
+            return (analyze(v, fs, meta=meta, max_harmonic=10,
+                            sinefit=False), v, meta)
+
+        pts = sw.run_level_sweep(
+            sc, sw.level_steps(0.1, 1.5, 5), measure, settle=0.0,
+            fix_scale=(lambda f0: setup(f0, True)) if hold else None)
+        return verdicts(pts)[3], pts
+
+    v, pts = quant("follow")
+    check(v == "tracks", "scale following: quantisation H3 looks like "
+          "the generator's", v)
+    v, pts = quant("fixed")
+    check(v == "fixed", "scale held: it is the measurement", v)
+    vd = {p["vdiv"] for p in pts}
+    check(len(vd) == 1, "and the scale really stayed put",
+          f"{vd.pop():g} V/div" if len(vd) == 1 else str(vd))
+    check(sw.notes("follow") and not sw.notes("fixed"),
+          "following the level comes with a warning")
+
     # a harmonic growing as the square of the level: synthetic points
     fake = [{"v1_rms": x, "harmonics": {"2": {"vrms": 1e-4 * x * x,
                                               "dbc": 0, "measured": True}}}
@@ -255,6 +290,9 @@ def test_web() -> None:
         check(s["sweep"]["i"] == 4 and s["seq"] >= 3,
               "/api/state follows it, and each level is a result",
               f"seq {s['seq']}")
+        check(s["task"] is None and s["task_id"] >= 1,
+              "the progress dialog's job is cleared when it ends",
+              f"task_id {s['task_id']}")
         csv = _http(base, "/api/download/sweep")
         check(csv.startswith("set_vrms,") and csv.count("\n") == 5,
               "the CSV download", f"{csv.count(chr(10))} lines")

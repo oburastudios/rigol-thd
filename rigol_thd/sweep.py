@@ -197,6 +197,7 @@ def run_level_sweep(sc, levels: list[float],
                     settle: float = 0.5,
                     should_stop: Callable[[], bool] = lambda: False,
                     on_step: Callable | None = None,
+                    fix_scale: Callable[[float], object] | None = None,
                     restore: bool = True) -> list[dict]:
     """Step the generator through ``levels`` and measure at each.
 
@@ -204,6 +205,13 @@ def run_level_sweep(sc, levels: list[float],
     ``(result, volts, meta)``; ``on_step(i, n, point, result, volts, meta)``
     is called after every level.  The generator is put back the way it was
     unless ``restore`` is false, also when the sweep fails half-way.
+
+    ``fix_scale(freq)``, when given, runs once with the generator at the
+    highest level, before the first measurement: it is where the caller
+    picks the vertical scale that ``measure`` then keeps.  With the range
+    fixed, anything referred to the ADC's full scale (quantisation, the
+    converter's own errors) stops following the level; with a scale that
+    follows every level it would read as slope ~1, i.e. as the generator.
     """
     if not has_generator(sc):
         raise SweepError(t("err.sweep_no_generator"))
@@ -211,20 +219,31 @@ def run_level_sweep(sc, levels: list[float],
         raise SweepError(t("err.sweep_freq"))
     saved = sc.gen_state(source)
     points: list[dict] = []
+
+    def wait() -> bool:
+        end = time.time() + max(0.0, settle)
+        while time.time() < end and not should_stop():
+            time.sleep(0.05)
+        return not should_stop()
+
     try:
-        sc.gen_setup(source, freq=freq, vpp=levels[0] * SQRT8)
+        first = max(levels) if fix_scale else levels[0]
+        sc.gen_setup(source, freq=freq, vpp=first * SQRT8)
+        if fix_scale:
+            if not wait():
+                return points
+            fix_scale(freq)
         for i, level in enumerate(levels):
             if should_stop():
                 break
             back = sc.gen_amplitude(source, level * SQRT8)
-            end = time.time() + max(0.0, settle)
-            while time.time() < end and not should_stop():
-                time.sleep(0.05)
-            if should_stop():
+            if not wait():
                 break
             r, v, meta = measure(freq)
             pt = point_from_result(r, level, back)
             pt["i"] = i
+            vdiv = meta.get("ch_scale_v_div") if isinstance(meta, dict) else None
+            pt["vdiv"] = float(vdiv) if isinstance(vdiv, (int, float)) else None
             points.append(pt)
             if on_step:
                 on_step(i, len(levels), pt, r, v, meta)
@@ -242,14 +261,14 @@ def write_sweep_csv(path: str, points: list[dict],
                     orders: tuple[int, ...] = CLASSIFY_ORDERS) -> str:
     """One row per level; per harmonic its Vrms, dBc and whether measured."""
     head = ["set_vrms", "set_vpp", "readback_vpp", "v1_rms", "f0_hz",
-            "thd_f_pct", "thdn_f_pct", "noise_vrms", "floor_vrms"]
+            "thd_f_pct", "thdn_f_pct", "noise_vrms", "floor_vrms", "vdiv"]
     for k in orders:
         head += [f"h{k}_vrms", f"h{k}_dbc", f"h{k}_measured"]
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(head)
         for p in points:
-            row = [p[c] if p.get(c) is not None else "" for c in head[:9]]
+            row = [p[c] if p.get(c) is not None else "" for c in head[:10]]
             for k in orders:
                 h = p["harmonics"].get(str(k))
                 row += ([f"{h['vrms']:.6e}", f"{h['dbc']:.2f}",
@@ -259,7 +278,18 @@ def write_sweep_csv(path: str, points: list[dict],
     return path
 
 
-def format_sweep_text(points: list[dict], summary: list[dict]) -> str:
+#: How the vertical scale is handled: set once at the top level and kept
+#: (the default, see run_level_sweep), or set again at every level.
+SCALES = ("fixed", "follow")
+
+
+def notes(scale: str) -> list[str]:
+    """What the reader has to know to read the verdicts right."""
+    return [t("sweep.follow_note")] if scale == "follow" else []
+
+
+def format_sweep_text(points: list[dict], summary: list[dict],
+                      scale: str = "fixed") -> str:
     """The table and the verdicts, for the terminal."""
     lines = [t("sweep.title"), "=" * 78,
              "  " + t("sweep.table_head")]
@@ -277,5 +307,6 @@ def format_sweep_text(points: list[dict], summary: list[dict]) -> str:
                      f"{p['thd_f_pct']:9.4f} {p['thdn_f_pct']:9.4f} "
                      f"{cell(h2)} {cell(h3)}")
     lines += ["  " + t("sweep.floor_note"), ""]
+    lines += ["  " + n for n in notes(scale)]
     lines += ["  " + verdict_text(row) for row in summary]
     return "\n".join(lines)

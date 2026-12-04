@@ -2,6 +2,37 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.0]
+
+### Changed
+- **The level sweep holds the vertical scale by default.** It is set once,
+  with the generator at the top level, and kept for every level. With the
+  scale following the level (the 2.3.0 behaviour) everything referred to
+  the ADC's full scale (quantisation, the converter's own errors) grows
+  with the signal too, reads as slope ~1, and was blamed on the generator.
+  Seen on the first real sweep: H2 to H10 all at about -61 dBc at
+  0.1 Vrms, the flat skirt of an 8-bit quantisation floor. In the
+  simulation, a clean generator through an 8-bit ADC: following the level,
+  H3 "follows the level (slope 1.07)"; held, "belongs to the measurement
+  (slope -0.23)". The old behaviour stays available (web: *Vertical
+  scale: per level*; `--sweep-scale follow`), with a note under the
+  verdicts saying what it does to them. A V/div typed in the measurement
+  settings is used as the fixed scale.
+- Each sweep point records the V/div it was measured at (table, CSV).
+
+### Added
+- **A progress dialog for every wait in the web interface**: a single
+  measurement, the level sweep, analysing a file, connecting and
+  disconnecting, loading a recording, reconnecting, switching language,
+  restarting. A determinate bar while the record is read and across the
+  sweep's levels, an indeterminate one where the duration is unknown, and
+  the elapsed time. *Stop* ends a measurement or sweep (the generator is
+  put back); *Continue in background* (or Esc) hides it while the job goes
+  on. It appears after 250 ms, so quick requests do not flash it.
+  Continuous measurement is deliberately left out: it never ends and its
+  results must stay in view.
+- `/api/state` reports `task` (measure, watch, sweep, file) and `task_id`.
+
 ## [2.3.0]
 
 ### Added

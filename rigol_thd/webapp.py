@@ -159,6 +159,11 @@ class AppState:
         # level sweep: the last one run, kept until the next one starts
         self.sweep: dict | None = None
         self.sweep_seq = -1
+        # what the server is busy with, for the interface's progress
+        # dialog: measure | watch | sweep | file, and a counter that tells
+        # one run from the next
+        self.task: str | None = None
+        self.task_id = 0
 
     # -- link --------------------------------------------------------
     def connect(self, resource: str, timeout: float | None = None):
@@ -232,6 +237,8 @@ class AppState:
                 raise RuntimeError(t("err.already_measuring"))
             self.busy = True
             self.continuous = bool(cfg.get("continuous"))
+            self.task = "watch" if self.continuous else "measure"
+            self.task_id += 1
             self.error = ""
             self.done = 0
             self.status = t("srv.starting")
@@ -260,6 +267,9 @@ class AppState:
         if source not in (1, 2):
             source = 1
         settle = max(0.0, min(_num(sw.get("settle"), 0.5), 30.0))
+        scale = sw.get("scale")
+        if scale not in ("fixed", "follow"):
+            scale = "fixed"
         cfg = {k: v for k, v in body.items() if k != "sweep"}
         with self.lock:
             if self.scope is None:
@@ -270,11 +280,14 @@ class AppState:
                 raise SweepError(t("err.sweep_no_generator"))
             self.busy = True
             self.continuous = False
+            self.task = "sweep"
+            self.task_id += 1
             self.error = ""
             self.done = 0
             self.status = t("srv.sweep_start")
             self.sweep = {"kind": "level", "active": True,
-                          "freq": freq, "source": source,
+                          "freq": freq, "source": source, "scale": scale,
+                          "notes": [],
                           "levels": levels, "i": 0, "n": len(levels),
                           "points": [], "summary": [], "verdicts": [],
                           "started": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -284,11 +297,11 @@ class AppState:
         self.stop_flag.clear()
         self.worker = threading.Thread(
             target=self._run_sweep,
-            args=(cfg, levels, freq, source, settle), daemon=True)
+            args=(cfg, levels, freq, source, settle, scale), daemon=True)
         self.worker.start()
 
-    def _run_sweep(self, cfg, levels, freq, source, settle):
-        from .sweep import run_level_sweep, summarize, verdict_text
+    def _run_sweep(self, cfg, levels, freq, source, settle, scale="fixed"):
+        from .sweep import notes, run_level_sweep, summarize, verdict_text
         sc = self.scope
         try:
             p = self._plan(cfg)
@@ -300,9 +313,21 @@ class AppState:
                     pass
             analysis = dict(p["analysis"], f0=None)
 
+            fixed = scale == "fixed"
+            with self.lock:
+                self.sweep["notes"] = notes(scale)
+
+            def fix_scale(f0):
+                # the vertical scale for the whole sweep, at its top level
+                # (a V/div typed in the settings is that scale already)
+                self._set(status=t("srv.sweep_scale"))
+                self._setup(sc, p, f0=f0, force_auto=True,
+                            autoscale=p["vdiv"] is None)
+
             def measure(f0):
                 self._set(status=t("srv.auto_setup"))
-                self._setup(sc, p, f0=f0, force_auto=True)
+                self._setup(sc, p, f0=f0, force_auto=True,
+                            autoscale=not fixed)
                 self._set(status=t("srv.reading"))
                 fs, v, meta = sc.read_waveform(
                     p["ch"], mode=p["mode"], fmt=p["fmt"],
@@ -328,7 +353,8 @@ class AppState:
             run_level_sweep(sc, levels, measure, source=source, freq=freq,
                             settle=settle,
                             should_stop=self.stop_flag.is_set,
-                            on_step=on_step)
+                            on_step=on_step,
+                            fix_scale=fix_scale if fixed else None)
             with self.lock:
                 n_done = len(self.sweep["points"])
                 self.status = (t("srv.sweep_stopped", i=n_done,
@@ -348,7 +374,8 @@ class AppState:
                 if self.sweep is not None:
                     self.sweep["active"] = False
                 self.sweep_seq += 1
-            self._set(busy=False, continuous=False, progress=(0, 0))
+            self._set(busy=False, continuous=False, task=None,
+                      progress=(0, 0))
 
     def sweep_payload(self) -> dict | None:
         with self.lock:
@@ -391,6 +418,8 @@ class AppState:
             if self.busy:
                 raise RuntimeError(t("err.file_while_busy"))
             self.busy = True
+            self.task = "file"
+            self.task_id += 1
             self.status = t("srv.reading_file")
         try:
             fs_in = _num(cfg.get("fs"), None)
@@ -437,7 +466,7 @@ class AppState:
             return {"ok": True, "points": int(v.size), "sample_rate": fs,
                     "thd_f_pct": r.thd_f_pct}
         finally:
-            self._set(busy=False, progress=(0, 0))
+            self._set(busy=False, task=None, progress=(0, 0))
 
     def _plan(self, cfg: dict) -> dict:
         """The measurement settings, read from the interface's cfg."""
@@ -495,11 +524,14 @@ class AppState:
         )
 
     @staticmethod
-    def _setup(sc, p: dict, *, f0=None, force_auto: bool = False):
+    def _setup(sc, p: dict, *, f0=None, force_auto: bool = False,
+               autoscale: bool | None = None):
         """Configure the instrument for one measurement (--auto and friends).
 
         A sweep passes the generator's frequency as ``f0`` and forces the
-        automatic set-up: the vertical scale has to follow every level.
+        automatic set-up (time base and memory depth have to suit the
+        generator); ``autoscale`` says whether the vertical scale is set
+        again (None: as the measurement settings say).
         """
         acq, avg, ch = p["acq"], p["avg"], p["ch"]
         if p["probe"] is not None or p["vdiv"] is not None:
@@ -512,7 +544,8 @@ class AppState:
                 averages=avg if acq.startswith("AVER") else None,
                 coupling=p["coupling"], bwlimit=p["bwlimit"],
                 max_mem=p["max_mem"],
-                autoscale=p["autoscale"] or force_auto)
+                autoscale=(p["autoscale"] if autoscale is None
+                           else autoscale))
         sc.configure_channel(
             ch, coupling=p["coupling"],
             bwlimit=None if p["bwlimit"] == "auto" else p["bwlimit"])
@@ -646,7 +679,8 @@ class AppState:
             self._set(error=str(exc), status=t("srv.error"))
             traceback.print_exc()
         finally:
-            self._set(busy=False, continuous=False, progress=(0, 0))
+            self._set(busy=False, continuous=False, task=None,
+                      progress=(0, 0))
 
     # -- state ---------------------------------------------------------
     def state(self) -> dict:
@@ -655,6 +689,7 @@ class AppState:
                 "connected": self.scope is not None,
                 "idn": self.idn, "resource": self.resource,
                 "busy": self.busy, "continuous": self.continuous,
+                "task": self.task, "task_id": self.task_id,
                 "status": self.status, "error": self.error,
                 "progress": list(self.progress), "seq": self.seq,
                 "warn": self.warn,

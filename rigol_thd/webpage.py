@@ -266,6 +266,28 @@ progress::-moz-progress-bar{background:var(--accent);border-radius:99px}
 .sw3{background:var(--s3);border-radius:50%}
 .swn{width:14px;height:0;border-top:2px dashed var(--mut)}
 .cv{position:relative}
+/* progress dialog: every wait the user has to sit through */
+.modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;
+ justify-content:center;padding:16px;
+ background:color-mix(in srgb,var(--bg) 55%,transparent);
+ backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
+.modal[hidden]{display:none}
+.mbox{background:var(--surface);border:1px solid var(--line);
+ border-radius:var(--r);box-shadow:var(--shadow);width:min(460px,100%);
+ padding:20px 22px 18px}
+.mbox h3{margin:0;font-size:1rem;font-weight:660;letter-spacing:-.01em}
+.mstat{margin-top:6px;font-size:.86rem;color:var(--mut);min-height:1.3em;
+ overflow-wrap:anywhere}
+.mbar{position:relative;height:8px;border-radius:99px;overflow:hidden;
+ margin:16px 0 12px;background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.mbar>div{position:absolute;inset:0 auto 0 0;width:0;border-radius:99px;
+ background:var(--accent);transition:width .35s ease}
+.mbar.ind>div{width:32%;animation:mbind 1.25s ease-in-out infinite}
+@keyframes mbind{0%{left:-32%}100%{left:100%}}
+@media(prefers-reduced-motion:reduce){
+ .mbar.ind>div{animation:none;left:0;width:100%;opacity:.45}}
+.mfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.mfoot .small{font-variant-numeric:tabular-nums}
 .mk{border-radius:50%}
 .mk.k1{background:var(--s1)}.mk.k2{background:var(--s2)}.mk.k3{background:var(--s3)}
 .swverd{margin:12px 0;padding:0;list-style:none;font-size:.84rem}
@@ -559,6 +581,11 @@ td:last-child{color:var(--mut);font-size:.78rem}
     <label title="{{web.sweep_settle_tip}}">{{web.sweep_settle}}
       <input id="sws" type="number" value="0.5" min="0" max="30" step="0.1">
       </label>
+    <label title="{{web.sweep_scale_tip}}">{{web.sweep_scale}}
+      <select id="swscale">
+        <option value="fixed">{{web.sweep_scale_fixed}}</option>
+        <option value="follow">{{web.sweep_scale_follow}}</option>
+      </select></label>
   </div>
   <div class="actions">
     <button id="bsweep" class="btn primary" disabled>{{web.sweep_run}}</button>
@@ -571,7 +598,7 @@ td:last-child{color:var(--mut);font-size:.78rem}
     <ul class="swverd" id="swverd"></ul>
     <div class="tablewrap">
     <table id="swtbl"><thead><tr><th>{{web.sw_set}}</th><th>{{web.sw_v1}}</th>
-      <th>THD %</th><th>THD+N %</th><th>H2 <span class="u">dBc</span></th><th>H2 <span class="u">&micro;V</span></th>
+      <th><span class="u">V/div</span></th><th>THD %</th><th>THD+N %</th><th>H2 <span class="u">dBc</span></th><th>H2 <span class="u">&micro;V</span></th>
       <th>H3 <span class="u">dBc</span></th><th>H3 <span class="u">&micro;V</span></th></tr></thead><tbody></tbody></table>
     </div>
     <div class="small" style="margin:8px 2px">{{web.sw_floor_note}}</div>
@@ -598,6 +625,22 @@ td:last-child{color:var(--mut);font-size:.78rem}
   </div>
 </section>
 </main>
+
+<div id="busy" class="modal" hidden role="dialog" aria-modal="true"
+     aria-labelledby="busyt" aria-describedby="busys">
+  <div class="mbox">
+    <h3 id="busyt"></h3>
+    <div class="mstat" id="busys" aria-live="polite"></div>
+    <div class="mbar ind" id="busyb" role="progressbar" aria-labelledby="busyt">
+      <div></div></div>
+    <div class="mfoot">
+      <span class="small" id="busye"></span>
+      <span class="grow"></span>
+      <button id="busyh" class="btn" type="button">{{web.busy_hide}}</button>
+      <button id="busyx" class="btn" type="button">{{web.stop}}</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -860,6 +903,66 @@ async function api(p,body){const o=body?{method:'POST',
   return r.json();}
 const fail=e=>{$('stat').textContent=tr('web.error')+': '+e.message;};
 
+// ---- progress dialog ----------------------------------------------------
+// One dialog for every wait: a request the page itself is waiting on
+// ('client'), or a job the server reports in /api/state ('server': a
+// measurement, a sweep, a file).  Continuous measurement is left out on
+// purpose: it never ends, and its results have to stay in view.  The
+// dialog shows up after 250 ms, so a quick request does not flash it.
+const MB={src:null,id:null,hid:null,t0:0,pct:null,tick:null,show:null,
+  focus:null};
+function mbBar(frac){const b=$('busyb'),f=b.firstElementChild;
+  if(frac==null||!isFinite(frac)){b.classList.add('ind');f.style.width='';
+    b.removeAttribute('aria-valuenow');MB.pct=null;return;}
+  const p=Math.max(0,Math.min(100,Math.round(frac*100)));
+  b.classList.remove('ind');f.style.width=p+'%';MB.pct=p;
+  b.setAttribute('aria-valuemin','0');b.setAttribute('aria-valuemax','100');
+  b.setAttribute('aria-valuenow',String(p));}
+function mbText(s){$('busys').textContent=s||tr('web.busy_wait');}
+function mbOpen(src,title,o){o=o||{};
+  MB.src=src;MB.t0=Date.now();
+  $('busyt').textContent=title;mbText(o.text);mbBar(null);
+  $('busyx').style.display=o.stop?'':'none';$('busyx').disabled=false;
+  $('busyh').style.display=o.hide?'':'none';
+  clearTimeout(MB.show);clearInterval(MB.tick);
+  const up=()=>{$('busye').textContent=fmt('web.busy_elapsed',
+    {s:Math.round((Date.now()-MB.t0)/1000)})+
+    (MB.pct!=null?'  ·  '+MB.pct+' %':'');};
+  up();MB.tick=setInterval(up,500);
+  const go=()=>{if(MB.src!==src||!$('busy').hidden)return;
+    MB.focus=document.activeElement;$('busy').hidden=false;
+    const b=o.stop?$('busyx'):(o.hide?$('busyh'):null);if(b)b.focus();};
+  if(o.now)go();else MB.show=setTimeout(go,250);}
+function mbClose(src){if(src&&MB.src!==src)return;
+  clearTimeout(MB.show);clearInterval(MB.tick);
+  const was=!$('busy').hidden;$('busy').hidden=true;MB.src=null;MB.pct=null;
+  if(was&&MB.focus&&MB.focus.focus){try{MB.focus.focus();}catch(e){}}}
+// Run a request with the dialog up; it closes whatever the outcome.
+async function waiting(title,fn,text){mbOpen('client',title,{text:text});
+  try{return await fn();}finally{mbClose('client');}}
+$('busyx').onclick=()=>{$('busyx').disabled=true;mbText(tr('web.busy_stopping'));
+  api('/api/stop',{}).then(poll).catch(fail);};
+$('busyh').onclick=()=>{MB.hid=MB.id;mbClose();};
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('busy').hidden&&
+  $('busyh').style.display!=='none')$('busyh').click();});
+// Open, update or close the dialog for the job /api/state reports.
+const TASK_TITLE={measure:'web.busy_measure',sweep:'web.busy_sweep',
+  file:'web.busy_file'};
+function mbFromState(st){
+  if(MB.src==='client')return;       // a request of the page's own has it
+  const job=(st.busy&&TASK_TITLE[st.task])?st.task:null;
+  if(!job){if(MB.src==='server')mbClose('server');MB.id=null;return;}
+  const id=job+':'+st.task_id;
+  if(MB.hid===id)return;             // sent to the background for this run
+  if(MB.id!==id||MB.src!=='server'){MB.id=id;
+    mbOpen('server',tr(TASK_TITLE[job]),{stop:job!=='file',hide:true});}
+  const pr=st.progress||[0,0],rd=pr[1]>1?pr[0]/pr[1]:null;
+  if(job==='sweep'&&st.sweep&&st.sweep.n){
+    mbBar((st.sweep.i+(rd||0))/st.sweep.n);
+    mbText(fmt('web.sweep_progress',{i:st.sweep.i,n:st.sweep.n})+
+      '  ·  '+st.status);}
+  else{mbBar(rd);mbText(st.status);}}
+
 // Every command-line option has a control here.  The keys are exactly the
 // names the server's cfg dictionary uses.
 function cfg(){const num=id=>{const v=parseFloat($(id).value);
@@ -904,8 +1007,10 @@ function fillLanguages(code){
   sel.onchange=async()=>{
     const want=sel.value;
     $('stat').textContent=tr('web.language_switching');
+    // stays up until the page reloads in the new language
+    mbOpen('client',tr('web.busy_language'),{now:true});
     try{await api('/api/settings',{language:want});}
-    catch(e){return fail(e);}
+    catch(e){mbClose('client');return fail(e);}
     location.reload();};}
 
 function applySettings(st){
@@ -963,9 +1068,11 @@ $('advbox').addEventListener('toggle',()=>{S.advTouched=true;});
 $('bconn').onclick=async()=>{ try{
   if(!S.connected){
     $('stat').textContent=tr('web.connecting');
-    await api('/api/connect',{resource:$('res').value,
-      timeout:parseFloat($('tmo').value)||null});
-  } else await api('/api/disconnect',{});
+    await waiting(tr('web.busy_connect'),()=>api('/api/connect',
+      {resource:$('res').value,timeout:parseFloat($('tmo').value)||null}),
+      $('res').value);
+  } else await waiting(tr('web.busy_disconnect'),
+    ()=>api('/api/disconnect',{}));
   }catch(e){fail(e);} poll();};
 $('bsim').onclick=()=>{$('res').value=
   'sim:f0=1000,h2=-62,h3=-55,h5=-70,noise=3e-5,bits=8,hres=4';
@@ -981,11 +1088,13 @@ function fillDemos(list){
   sel.onchange=async()=>{
     const n=sel.value; if(!n)return;
     try{
-      if(S.connected)await api('/api/disconnect',{});
       $('res').value='demo:'+n;
       $('stat').textContent=tr('web.loading_demo');
-      await api('/api/connect',{resource:'demo:'+n,
-        timeout:parseFloat($('tmo').value)||null});
+      await waiting(tr('web.busy_demo'),async()=>{
+        if(S.connected)await api('/api/disconnect',{});
+        await api('/api/connect',{resource:'demo:'+n,
+          timeout:parseFloat($('tmo').value)||null});},
+        sel.options[sel.selectedIndex].text);
     }catch(e){fail(e);}
     poll();};}
 
@@ -1022,12 +1131,15 @@ $('bupload').onclick=async()=>{
     mb:(f.size/1048576).toFixed(1)});
   $('stat').textContent=tr('web.analyzing_file');
   try{
-    const r=await fetch('/api/upload',{method:'POST',body:f,headers:{
-      'Content-Type':'application/octet-stream',
-      'X-Filename':encodeURIComponent(f.name).replace(/%20/g,' '),
-      'X-Config':JSON.stringify(c)}});
-    const j=await r.json();
-    if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+    const j=await waiting(tr('web.busy_file'),async()=>{
+      const r=await fetch('/api/upload',{method:'POST',body:f,headers:{
+        'Content-Type':'application/octet-stream',
+        'X-Filename':encodeURIComponent(f.name).replace(/%20/g,' '),
+        'X-Config':JSON.stringify(c)}});
+      const j=await r.json();
+      if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+      return j;}, fmt('web.uploading',{name:f.name,
+        mb:(f.size/1048576).toFixed(1)}));
     $('upnote').textContent=fmt('web.upload_done',{name:f.name,
       points:num(j.points),rate:eng(j.sample_rate,'Sa/s'),
       thd:j.thd_f_pct.toFixed(5)});
@@ -1035,7 +1147,8 @@ $('bupload').onclick=async()=>{
     $('upnote').style.color='var(--bad)';}
   poll();};
 
-$('brelink').onclick=()=>api('/api/reconnect',{}).then(poll).catch(fail);
+$('brelink').onclick=()=>waiting(tr('web.busy_relink'),
+  ()=>api('/api/reconnect',{})).then(poll).catch(fail);
 
 // ---- restart --------------------------------------------------------
 // The process re-executes itself (os.execv); the page polls /healthz
@@ -1047,11 +1160,15 @@ $('brestart').onclick=async()=>{
   $('brestart').disabled=true;
   $('dot').className='dot warn';
   $('stat').textContent=tr('web.restarting');
+  mbOpen('client',tr('web.busy_restart'),{now:true,
+    text:tr('web.busy_restart_note')});
   try{await api('/api/restart',{});}
-  catch(e){restarting=false;$('brestart').disabled=false;return fail(e);}
+  catch(e){restarting=false;$('brestart').disabled=false;mbClose('client');
+    return fail(e);}
   const t0=Date.now();
   const waitBack=async()=>{
     if(Date.now()-t0>60000){
+      mbClose('client');
       $('stat').textContent=tr('web.restart_timeout');
       $('dot').className='dot err';$('brestart').disabled=false;
       restarting=false;return;}
@@ -1067,7 +1184,8 @@ const SW={seq:-1,data:null};
 $('bsweep').onclick=()=>{const n=id=>parseFloat($(id).value);
   api('/api/sweep',Object.assign(cfg(),{continuous:false,sweep:{
     source:+$('swsrc').value,freq:n('swf'),start:n('swa'),stop:n('swb'),
-    steps:parseInt($('swn').value,10),settle:n('sws')}}))
+    steps:parseInt($('swn').value,10),settle:n('sws'),
+    scale:$('swscale').value}}))
   .then(poll).catch(fail);};
 
 function showSweep(d){SW.data=d;
@@ -1082,10 +1200,13 @@ function showSweep(d){SW.data=d;
   $('swtbl').tBodies[0].innerHTML=d.points.map(p=>
     '<tr><td class="mono">'+eng(p.set_vrms,'V',3)+'</td>'+
     '<td class="mono">'+eng(p.v1_rms,'V',4)+'</td>'+
+    '<td class="mono">'+(p.vdiv!=null?eng(p.vdiv,'V',3):'-')+'</td>'+
     '<td class="mono">'+f2(p.thd_f_pct,4)+'</td>'+
     '<td class="mono">'+f2(p.thdn_f_pct,4)+'</td>'+
     cell(p.harmonics['2'])+cell(p.harmonics['3'])+'</tr>').join('');
-  $('swverd').innerHTML=(d.summary||[]).map((row,i)=>
+  $('swverd').innerHTML=(d.notes||[]).map(n=>
+    '<li class="mixed"><b>'+esc(n)+'</b></li>').join('')+
+    (d.summary||[]).map((row,i)=>
     '<li class="'+esc(row.verdict)+'">'+esc((d.verdicts||[])[i]||'')+'</li>'
     ).join('');
   drawSweep();}
@@ -1105,13 +1226,15 @@ function drawSweep(){
   const ser=[['2','--s2'],['3','--s3']];
   const ys=[];
   P.forEach(p=>{ser.forEach(([k])=>{const q=p.harmonics[k];
-    if(q&&isFinite(q.dbc))ys.push(q.dbc);});
+    if(q&&q.measured&&isFinite(q.dbc))ys.push(q.dbc);});
     if(p.thdn_f_pct>0)ys.push(db(p));});
   if(!ys.length)return;
   const lo=Math.floor((Math.min(...ys)-3)/10)*10,
         hi=Math.ceil((Math.max(...ys)+3)/10)*10;
   const X=v=>x0+(Math.log10(v)-la)/(lb-la)*(x1-x0);
-  const Y=v=>y1-(v-lo)/(hi-lo)*(y1-y0);
+  // a harmonic lost in the noise can read absurdly low: it is drawn on
+  // the bottom edge (hollow) instead of stretching the axis
+  const Y=v=>y1-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(y1-y0);
   const xt=[];
   for(let e=Math.floor(la);e<=Math.ceil(lb);e++)[1,2,5].forEach(m=>{
     const v=m*Math.pow(10,e),l=Math.log10(v);
@@ -1169,6 +1292,7 @@ async function poll(){
   $('bconn').textContent=st.connected?tr('web.disconnect'):tr('web.connect');
   $('bonce').disabled=$('bcont').disabled=!st.connected||st.busy;
   $('bstop').disabled=!st.busy;
+  mbFromState(st);
   $('bsweep').disabled=!st.connected||st.busy||!st.can_sweep;
   $('swnote').textContent=(st.connected&&!st.can_sweep)?
     tr('web.sweep_no_gen'):tr('web.sweep_note');

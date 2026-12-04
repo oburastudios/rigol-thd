@@ -192,6 +192,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--sweep-settle", type=float, default=0.5,
                    metavar="SECONDS",
                    help="wait after each level change (default 0.5)")
+    g.add_argument("--sweep-scale", default="fixed",
+                   choices=["fixed", "follow"],
+                   help="vertical scale: set once at the top level and kept "
+                        "(fixed, default: harmonics from the ADC then do "
+                        "not pass for the generator's) or set at every "
+                        "level (follow)")
 
     g = p.add_argument_group("analysis from a file")
     g.add_argument("--from-csv", metavar="FILE",
@@ -354,12 +360,23 @@ def _run_sweep(scope, args) -> int:
     talk = not (args.quiet or args.json_stdout)
     analysis = dict(_analyze_args(args), f0=None)
 
-    def measure(f0):
+    fixed = args.sweep_scale == "fixed"
+    if args.vdiv is not None:
+        scope.configure_channel(args.ch, probe=args.probe, scale=args.vdiv)
+
+    def setup(f0, autoscale):
         scope.auto_setup(
             args.ch, f0=f0, cycles=args.cycles, max_harmonic=args.harmonics,
             oversample=args.oversample, acq=ACQ_MAP[args.acq],
             averages=args.averages, coupling=args.coupling,
-            bwlimit=args.bwlimit, max_mem=int(args.max_mem), autoscale=True)
+            bwlimit=args.bwlimit, max_mem=int(args.max_mem),
+            autoscale=autoscale and args.vdiv is None)
+
+    def fix_scale(f0):
+        setup(f0, True)
+
+    def measure(f0):
+        setup(f0, not fixed)
         fs, v, meta = scope.read_waveform(
             args.ch, mode=args.mode, fmt=args.fmt,
             max_points=args.points or int(args.max_mem),
@@ -378,13 +395,15 @@ def _run_sweep(scope, args) -> int:
                 src=args.gen_source))
     points = run_level_sweep(scope, levels, measure,
                              source=args.gen_source, freq=args.gen_freq,
-                             settle=args.sweep_settle, on_step=on_step)
+                             settle=args.sweep_settle, on_step=on_step,
+                             fix_scale=fix_scale if fixed else None)
     summary = summarize(points)
     if args.json_stdout:
-        print(json.dumps({"points": points, "summary": summary},
+        print(json.dumps({"scale": args.sweep_scale, "points": points,
+                          "summary": summary},
                          ensure_ascii=False))
     elif not args.quiet:
-        print("\n" + format_sweep_text(points, summary))
+        print("\n" + format_sweep_text(points, summary, args.sweep_scale))
     if args.out and points:
         d = os.path.dirname(args.out)
         if d:
@@ -392,7 +411,8 @@ def _run_sweep(scope, args) -> int:
         made = [write_sweep_csv(f"{args.out}_sweep.csv", points)]
         with open(f"{args.out}_sweep.json", "w", encoding="utf-8") as fh:
             json.dump({"freq": args.gen_freq, "source": args.gen_source,
-                       "points": points, "summary": summary}, fh, indent=1)
+                       "scale": args.sweep_scale, "points": points,
+                       "summary": summary}, fh, indent=1)
         made.append(f"{args.out}_sweep.json")
         if talk:
             print("  " + t("cli.wrote", files=", ".join(
