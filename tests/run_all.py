@@ -25,6 +25,7 @@ ORDER = [
     "test_i18n.py",
     "test_demo.py",
     "test_pdf.py",
+    "test_sweep.py",
     "test_web_params.py",
     "test_faults.py",
     "test_web_apply.py",

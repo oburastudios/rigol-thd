@@ -7,6 +7,12 @@ Example resource strings::
 
     sim
     sim:f0=1000,ampl=2,h2=-60,h3=-55,noise=30e-6,bits=8,hres=1
+    sim:h2=-80,a2=1e-4        # plus 100 uV peak of H2 that ignores the level
+
+``hK=`` is relative to the fundamental (dBc, follows the level, like a
+generator's distortion); ``aK=`` is absolute (peak volts, stays put, like
+crosstalk inside the instrument).  The simulated generator (``gen_*``)
+drives ``ampl`` and ``f0``, so a level sweep can be run without hardware.
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ _DEFAULTS = dict(
 def _parse(resource: str) -> dict:
     cfg = dict(_DEFAULTS)
     harm: dict[int, float] = {2: -60.0, 3: -54.0, 5: -70.0}
+    fixed: dict[int, float] = {}
     head, sep, args = resource.partition(":")
     if not sep and "=" in head:
         # Accept "--sim h3=-60" without the leading "sim:" as well;
@@ -52,13 +59,16 @@ def _parse(resource: str) -> dict:
             key = key.strip().lower()
             if key.startswith("h") and key[1:].isdigit():
                 harm[int(key[1:])] = float(val)
+            elif key.startswith("a") and key[1:].isdigit():
+                fixed[int(key[1:])] = float(val)
             elif key in cfg:
                 cfg[key] = float(val)
             else:
                 raise ValueError(t("err.unknown_sim_param", key=key))
-        if not harm:
+        if not harm and not fixed:
             harm = {2: -60.0, 3: -54.0, 5: -70.0}
     cfg["harmonics_dbc"] = harm
+    cfg["harmonics_fixed"] = fixed
     return cfg
 
 
@@ -76,6 +86,9 @@ class SimScope:
         self._mem = int(self.cfg["points"])
         self._fs = self.cfg["fs"] or max(
             20 * self.cfg["f0"] * 20, 1e6)
+        self._gen = {"func": "SIN", "freq": f"{self.cfg['f0']:g}",
+                     "vpp": f"{2 * self.cfg['ampl']:g}", "offset": "0",
+                     "output": "0"}
 
     # -- interface compatibility -----------------------------------------
     def close(self): pass
@@ -112,6 +125,22 @@ class SimScope:
         self.cfg["vdiv"] = max(2 * self.cfg["ampl"] / 6.4, 1e-3)
         return self.channel_info(ch)
     def average_settle(self, averages, extra=0.0): pass
+
+    # -- generator: drives the simulated signal ----------------------------
+    def gen_state(self, src=1):
+        return dict(self._gen)
+    def gen_setup(self, src=1, *, freq, vpp, offset=0.0):
+        self._gen.update(func="SIN", freq=f"{freq:g}", vpp=f"{vpp:g}",
+                         offset=f"{offset:g}", output="1")
+        self.cfg["f0"], self.cfg["ampl"] = float(freq), float(vpp) / 2.0
+    def gen_amplitude(self, src, vpp):
+        self._gen["vpp"] = f"{vpp:g}"
+        self.cfg["ampl"] = float(vpp) / 2.0
+        return float(vpp)
+    def gen_restore(self, src, state):
+        self._gen = dict(state)
+        self.cfg["f0"] = float(state.get("freq") or self.cfg["f0"])
+        self.cfg["ampl"] = float(state.get("vpp") or 2 * self.cfg["ampl"]) / 2
 
     def auto_setup(self, ch=1, *, f0=None, cycles=200, max_harmonic=20,
                    oversample=6.0, acq="HRESolution", averages=None,
@@ -157,6 +186,8 @@ class SimScope:
         for k, dbc in sorted(c["harmonics_dbc"].items()):
             ak = a * 10 ** (dbc / 20.0)
             x += ak * np.sin(2 * np.pi * k * c["f0"] * t + 0.3 * k)
+        for k, ak in sorted(c.get("harmonics_fixed", {}).items()):
+            x += ak * np.sin(2 * np.pi * k * c["f0"] * t + 0.7 * k)
         if c["hum"] > 0:
             x += c["hum"] * np.sin(2 * np.pi * c["hum_f"] * t + 1.1)
         x += c["dc"]

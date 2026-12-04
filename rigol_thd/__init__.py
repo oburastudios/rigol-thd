@@ -13,7 +13,7 @@ The reports and the web interface are translated; ``set_language("tr")``
 switches them, and dropping a JSON file into the locale directory adds a
 language (see :mod:`rigol_thd.i18n`).
 """
-__version__ = "2.2.3"
+__version__ = "2.3.0"
 
 from .analysis import (DEFAULT_WINDOW, Harmonic, ThdResult, analyze,
                        available_windows, harmonic_sine_fit, make_window,

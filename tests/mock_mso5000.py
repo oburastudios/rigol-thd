@@ -29,11 +29,25 @@ class MockScope:
                  points: int = 100_000, srate: float = 1e6,
                  f0: float = 1000.0, ampl: float = 1.0,
                  thd_h3_dbc: float = -55.0, vdiv: float = 0.35,
-                 noise: float = 2e-5, idn: str | None = None):
+                 noise: float = 2e-5, idn: str | None = None,
+                 h2_abs: float = 0.0, track_scale: bool = False,
+                 reject_source: bool = False):
         self.host, self.port = host, port
         self.points, self.srate = int(points), float(srate)
         self.f0, self.ampl, self.vdiv = f0, ampl, vdiv
         self.thd_h3_dbc, self.noise = thd_h3_dbc, noise
+        # H2 of a fixed amplitude [V peak], whatever the level: what
+        # crosstalk inside the instrument looks like to a level sweep.
+        self.h2_abs = h2_abs
+        # Honour :CHANnel:SCALe writes (off by default: the older tests
+        # were written against a fixed 0.35 V/div).
+        self.track_scale = track_scale
+        # Answer :SOURce commands with an error, like an instrument
+        # without the generator option.
+        self.reject_source = reject_source
+        self.errors: list[str] = []
+        self.gen = {"func": "SIN", "freq": f0, "vpp": 2 * ampl,
+                    "offset": 0.0, "output": 0}
         self.idn = idn or "RIGOL TECHNOLOGIES,MSO5104,MOCK00000001,00.01.03.00.03"
 
         # --- fault injection ----------------------------------------
@@ -76,6 +90,8 @@ class MockScope:
             a3 = self.ampl * 10 ** (self.thd_h3_dbc / 20.0)
             v = self.ampl * np.sin(2 * np.pi * self.f0 * t)
             v += a3 * np.sin(2 * np.pi * 3 * self.f0 * t + 0.4)
+            if self.h2_abs:
+                v += self.h2_abs * np.sin(2 * np.pi * 2 * self.f0 * t + 1.0)
             if self.noise:
                 v += np.random.default_rng(7).normal(0, self.noise, n)
             c = np.round(v / self.yinc) + self.YREF
@@ -281,8 +297,21 @@ class MockScope:
                 pass
             return True
 
+        if up.startswith(":SYST:ERR") or up.startswith(":SYSTEM:ERROR"):
+            return reply(self.errors.pop(0) if self.errors
+                         else '0,"No error"')
+
+        if up.startswith(":SOUR"):
+            return self._source(line, up, reply)
+
         if up.startswith(":CHAN"):
             if "?" not in up:
+                if self.track_scale and "SCAL" in up:
+                    try:
+                        self.vdiv = float(line.split()[-1])
+                        self._codes = None
+                    except ValueError:
+                        pass
                 return True
             if "SCAL" in up:
                 return reply(f"{self.vdiv:.6e}")
@@ -315,6 +344,45 @@ class MockScope:
 
         if "?" in up:
             return reply("0")
+        return True
+
+    def _source(self, line: str, up: str, reply) -> bool:
+        """The built-in generator: :SOURce<n>:FUNC/FREQ/VOLT/OUTP."""
+        if self.reject_source:
+            self.errors.append('-113,"Undefined header"')
+            return reply("0") if "?" in up else True
+        head = up.split(None, 1)[0]
+        parts = head.rstrip("?").split(":")
+        sub = ":".join(parts[2:])                 # e.g. VOLTAGE:OFFSET
+        g = self.gen
+        key = ("offset" if "OFFS" in sub else
+               "vpp" if sub.startswith("VOLT") else
+               "freq" if sub.startswith("FREQ") else
+               "func" if sub.startswith("FUNC") else
+               "output" if sub.startswith("OUTP") else None)
+        if key is None:
+            return reply("0") if "?" in up else True
+        if "?" in head:
+            val = g[key]
+            if key == "func":
+                return reply(str(val))
+            if key == "output":
+                return reply("1" if val else "0")
+            return reply(f"{float(val):.6e}")
+        arg = line.split(None, 1)[1].strip() if " " in line else ""
+        if key == "func":
+            g["func"] = arg.upper()[:3]
+        elif key == "output":
+            g["output"] = 1 if arg.upper() in ("ON", "1") else 0
+        else:
+            try:
+                g[key] = float(arg)
+            except ValueError:
+                self.errors.append('-104,"Data type error"')
+                return True
+        # what the channel sees follows the generator
+        self.f0, self.ampl = float(g["freq"]), float(g["vpp"]) / 2.0
+        self._codes = None
         return True
 
     # -- data block + faults -------------------------------------------

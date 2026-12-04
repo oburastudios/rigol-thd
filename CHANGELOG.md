@@ -2,6 +2,41 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.3.0]
+
+### Added
+- **Level sweep: where a harmonic comes from.** The oscilloscope's own
+  generator is stepped from one level to another, with the full automatic
+  setup and a measurement at every step. Each harmonic's absolute level is
+  fitted against the fundamental on log-log axes, and the slope says whose
+  it is: ~0 the measurement (quantisation floor, crosstalk, the ADC), ~1
+  the signal (the generator or the source, constant dBc), >1 a
+  non-linearity that worsens with level. Harmonics lost in the noise at a
+  level are marked and left out of the fit. This is the experiment that
+  had to be done by hand to tell the generator's H2 from the instrument's
+  own, now one button.
+  - Web interface: a *Level sweep* card (generator, frequency, start/stop
+    in Vrms, logarithmic steps, settling time) with a dBc chart, one
+    sentence per harmonic, the table and CSV/JSON downloads; `/api/sweep`
+    (POST to start, GET for the result), `/api/state` reports progress and
+    `can_sweep`.
+  - Command line: `--sweep-level START:STOP:STEPS`, `--gen-freq`,
+    `--gen-source`, `--sweep-settle`; with `--out`, `<out>_sweep.csv` and
+    `<out>_sweep.json`.
+  - The generator is put back as it was afterwards, also when the sweep
+    stops early or fails. After every generator command the SCPI error
+    queue is read, so an instrument without the generator option (or one
+    that refuses a level) gives a clear error instead of a wrong sweep.
+- The simulation has a generator too, so a sweep runs without hardware,
+  and `aK=` for a harmonic of fixed amplitude (`hK=` follows the level).
+- `tests/test_sweep.py`: steps, verdicts, the SCPI the real driver sends
+  (against the mock instrument, which now emulates `:SOURce` and
+  `:SYSTem:ERRor?`), the web endpoints and the command line.
+
+### Changed
+- `webapp.AppState`: the measurement settings and the instrument setup are
+  now `_plan()` and `_setup()`, shared by the measurement and the sweep.
+
 ## [2.2.3]
 
 ### Fixed

@@ -66,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
 
   # analyse a saved waveform
   rigol-thd --from-csv wave.csv --fs 2e6
+
+  # level sweep with the built-in generator: 100 mV -> 1 V rms, 6 steps
+  rigol-thd --scope 192.168.1.50 --sweep-level 0.1:1:6 --gen-freq 1000 \\
+            --acq AVER --averages 64 --out run/sweep
 """)
 
     g = p.add_argument_group("connection")
@@ -175,6 +179,19 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--trend", metavar="CSV",
                    help="append every measurement to this CSV "
                         "(default <out>_trend.csv)")
+
+    g = p.add_argument_group("level sweep (built-in generator)")
+    g.add_argument("--sweep-level", metavar="START:STOP:STEPS",
+                   help="step the generator from START to STOP volts rms in "
+                        "STEPS logarithmic steps and measure at each; the "
+                        "automatic setup runs at every level")
+    g.add_argument("--gen-freq", type=float, default=1000.0, metavar="HZ",
+                   help="generator frequency for --sweep-level (default 1000)")
+    g.add_argument("--gen-source", type=int, default=1, choices=[1, 2],
+                   help="which generator drives the sweep (default 1)")
+    g.add_argument("--sweep-settle", type=float, default=0.5,
+                   metavar="SECONDS",
+                   help="wait after each level change (default 0.5)")
 
     g = p.add_argument_group("analysis from a file")
     g.add_argument("--from-csv", metavar="FILE",
@@ -325,6 +342,62 @@ def _analyze_args(args) -> dict:
         exclude=_parse_excludes(args.exclude),
         sinefit=not args.no_sinefit, sinefit_max=args.sinefit_max,
     )
+
+
+def _run_sweep(scope, args) -> int:
+    """--sweep-level: step the generator, measure, print the verdicts."""
+    import json
+    from .sweep import (format_sweep_text, level_steps, parse_range,
+                        run_level_sweep, summarize, write_sweep_csv)
+    start, stop, steps = parse_range(args.sweep_level)
+    levels = level_steps(start, stop, steps)
+    talk = not (args.quiet or args.json_stdout)
+    analysis = dict(_analyze_args(args), f0=None)
+
+    def measure(f0):
+        scope.auto_setup(
+            args.ch, f0=f0, cycles=args.cycles, max_harmonic=args.harmonics,
+            oversample=args.oversample, acq=ACQ_MAP[args.acq],
+            averages=args.averages, coupling=args.coupling,
+            bwlimit=args.bwlimit, max_mem=int(args.max_mem), autoscale=True)
+        fs, v, meta = scope.read_waveform(
+            args.ch, mode=args.mode, fmt=args.fmt,
+            max_points=args.points or int(args.max_mem),
+            retries=max(0, args.retries))
+        return analyze(v, fs, meta=meta, **analysis), v, meta
+
+    def on_step(i, n, pt, r, v, meta):
+        if talk:
+            print("  " + t("cli.sweep_step", i=i + 1, n=n,
+                           level=f"{pt['set_vrms']:.4g}",
+                           v1=f"{pt['v1_rms']:.4g}",
+                           thd=f"{pt['thd_f_pct']:.4f}"))
+
+    if talk:
+        print(t("cli.sweep_start", n=len(levels), freq=f"{args.gen_freq:g}",
+                src=args.gen_source))
+    points = run_level_sweep(scope, levels, measure,
+                             source=args.gen_source, freq=args.gen_freq,
+                             settle=args.sweep_settle, on_step=on_step)
+    summary = summarize(points)
+    if args.json_stdout:
+        print(json.dumps({"points": points, "summary": summary},
+                         ensure_ascii=False))
+    elif not args.quiet:
+        print("\n" + format_sweep_text(points, summary))
+    if args.out and points:
+        d = os.path.dirname(args.out)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        made = [write_sweep_csv(f"{args.out}_sweep.csv", points)]
+        with open(f"{args.out}_sweep.json", "w", encoding="utf-8") as fh:
+            json.dump({"freq": args.gen_freq, "source": args.gen_source,
+                       "points": points, "summary": summary}, fh, indent=1)
+        made.append(f"{args.out}_sweep.json")
+        if talk:
+            print("  " + t("cli.wrote", files=", ".join(
+                os.path.basename(m) for m in made)))
+    return 0 if len(points) == len(levels) else 1
 
 
 # --------------------------------------------------------------------------
@@ -589,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.quiet and not args.json_stdout:
             print(t("cli.connected", idn=scope.idn))
+        if args.sweep_level:
+            return _run_sweep(scope, args)
 
         def _setup():
             if args.probe is not None or args.vdiv is not None:

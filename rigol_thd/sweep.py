@@ -1,0 +1,281 @@
+"""Level sweep: step the oscilloscope's own generator, measure at each level.
+
+What a sweep answers is *where a harmonic comes from*.  Plotting each
+harmonic's absolute level against the fundamental on log-log axes, the
+slope says it:
+
+  slope ~ 0   the harmonic stays put while the signal grows: it belongs to
+              the measurement (quantisation floor, crosstalk, the ADC)
+  slope ~ 1   it grows with the signal, its dBc stays constant: it comes
+              in with the signal (the generator, the source)
+  slope > 1   it grows faster than the signal: a non-linearity that
+              worsens with level (an order-k term goes roughly as k),
+              or the approach of clipping
+  in between  more than one cause
+
+Points where a harmonic is lost in the noise are left out of the fit: the
+floor is level-independent, so they would pull the slope towards zero and
+make a real harmonic look like a measurement artefact.
+
+The instrument side is a driver that offers ``gen_state``, ``gen_setup``,
+``gen_amplitude``, ``gen_restore`` (scope.MSO5000, simulate.SimScope); the
+measurement itself is a callback, so the web server and the command line
+run the same loop with their own set-up and error handling.
+"""
+from __future__ import annotations
+
+import csv
+import math
+import time
+from typing import Callable
+
+from .i18n import t
+
+SQRT8 = 2.0 * math.sqrt(2.0)          # Vrms of a sine -> Vpp
+
+#: Sane bounds for a requested level [Vrms]; the generator's own range is
+#: narrower and model-dependent, and the instrument is what refuses.
+LEVEL_MIN = 1e-3
+LEVEL_MAX = 10.0
+MAX_STEPS = 50
+
+#: A harmonic counts as measured when it stands this far above the noise
+#: of one bin [dB].  The harmonic's own reading sums the window's main
+#: lobe, so pure noise already reads about 7 dB above a single bin.
+FLOOR_MARGIN_DB = 15.0
+
+#: Harmonic orders the summary classifies.
+CLASSIFY_ORDERS = (2, 3, 4, 5)
+
+
+class SweepError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------
+def level_steps(start: float, stop: float, steps: int,
+                spacing: str = "log") -> list[float]:
+    """The levels [Vrms] of a sweep, ``steps`` of them from start to stop."""
+    try:
+        start, stop, steps = float(start), float(stop), int(steps)
+    except (TypeError, ValueError):
+        raise SweepError(t("err.sweep_range")) from None
+    if not (math.isfinite(start) and math.isfinite(stop)):
+        raise SweepError(t("err.sweep_range"))
+    lo, hi = min(start, stop), max(start, stop)
+    if lo < LEVEL_MIN or hi > LEVEL_MAX:
+        raise SweepError(t("err.sweep_level_bounds", lo=f"{LEVEL_MIN:g}",
+                           hi=f"{LEVEL_MAX:g}"))
+    if not 2 <= steps <= MAX_STEPS:
+        raise SweepError(t("err.sweep_steps", n=MAX_STEPS))
+    if spacing == "lin":
+        out = [start + (stop - start) * i / (steps - 1) for i in range(steps)]
+    else:
+        a, b = math.log(start), math.log(stop)
+        out = [math.exp(a + (b - a) * i / (steps - 1)) for i in range(steps)]
+    return [float(f"{x:.4g}") for x in out]
+
+
+def parse_range(spec: str) -> tuple[float, float, int]:
+    """``"0.1:2:8"`` -> (0.1, 2.0, 8); the command line's --sweep-level."""
+    parts = [p.strip() for p in str(spec).split(":")]
+    if len(parts) != 3:
+        raise SweepError(t("err.sweep_spec", spec=spec))
+    try:
+        return float(parts[0]), float(parts[1]), int(parts[2])
+    except ValueError:
+        raise SweepError(t("err.sweep_spec", spec=spec)) from None
+
+
+def has_generator(sc) -> bool:
+    return all(hasattr(sc, m) for m in
+               ("gen_state", "gen_setup", "gen_amplitude", "gen_restore"))
+
+
+# --------------------------------------------------------------------------
+def point_from_result(r, level: float, readback_vpp: float | None) -> dict:
+    """One row of the sweep, from an analysis result."""
+    floor = (r.noise_density * math.sqrt(r.bin_hz)
+             if r.noise_density > 0 else 0.0)
+    harm = {}
+    for h in r.harmonics:
+        if h.order > max(CLASSIFY_ORDERS) + 5:
+            break
+        above = (floor <= 0 or h.vrms >= floor * 10 ** (FLOOR_MARGIN_DB / 20))
+        harm[str(h.order)] = {
+            "vrms": float(h.vrms), "dbc": float(h.dbc),
+            "measured": bool(above and not h.folded),
+        }
+    return {
+        "set_vrms": float(level),
+        "set_vpp": float(level * SQRT8),
+        "readback_vpp": (float(readback_vpp)
+                         if readback_vpp is not None
+                         and math.isfinite(readback_vpp) else None),
+        "v1_rms": float(r.v1_rms),
+        "f0_hz": float(r.f0),
+        "thd_f_pct": float(r.thd_f * 100.0),
+        "thdn_f_pct": float(r.thdn_f * 100.0),
+        "noise_vrms": float(r.noise_vrms),
+        "floor_vrms": float(floor),
+        "harmonics": harm,
+        "warnings": list(r.warnings),
+    }
+
+
+def _slope(xs: list[float], ys: list[float]) -> float:
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx <= 0:
+        return float("nan")
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+
+
+def classify_slope(slope: float) -> str:
+    if not math.isfinite(slope):
+        return "unknown"
+    if slope < 0.25:
+        return "fixed"
+    if slope < 0.75:
+        return "mixed"
+    if slope <= 1.35:
+        return "tracks"
+    return "grows"
+
+
+def summarize(points: list[dict],
+              orders: tuple[int, ...] = CLASSIFY_ORDERS) -> list[dict]:
+    """Per harmonic: the log-log slope against the fundamental, and a verdict.
+
+    Needs two measured points at least, spanning a factor of 1.5 in level;
+    otherwise the verdict is "unknown" and says why.
+    """
+    out = []
+    for k in orders:
+        key = str(k)
+        pts = [(p["v1_rms"], p["harmonics"][key]["vrms"],
+                p["harmonics"][key]["dbc"])
+               for p in points
+               if key in p.get("harmonics", {})
+               and p["harmonics"][key]["measured"]
+               and p["v1_rms"] > 0 and p["harmonics"][key]["vrms"] > 0]
+        row = {"order": k, "points": len(pts), "of": len(points),
+               "slope": None, "verdict": "unknown",
+               "dbc_first": None, "dbc_last": None,
+               "abs_ratio": None, "v1_ratio": None}
+        if len(pts) >= 2:
+            pts.sort()
+            v1_ratio = pts[-1][0] / pts[0][0]
+            row.update(dbc_first=pts[0][2], dbc_last=pts[-1][2],
+                       abs_ratio=pts[-1][1] / pts[0][1], v1_ratio=v1_ratio)
+            if v1_ratio >= 1.5:
+                s = _slope([math.log(p[0]) for p in pts],
+                           [math.log(p[1]) for p in pts])
+                row["slope"] = s
+                row["verdict"] = classify_slope(s)
+        out.append(row)
+    return out
+
+
+def verdict_text(row: dict) -> str:
+    """One translated sentence for a summary row."""
+    k = row["order"]
+    if row["verdict"] == "unknown":
+        if row["points"] < 2:
+            return t("sweep.v_floor", k=k, n=row["points"], of=row["of"])
+        return t("sweep.v_narrow", k=k)
+    return t("sweep.v_" + row["verdict"], k=k, slope=f"{row['slope']:.2f}",
+             d0=f"{row['dbc_first']:.1f}", d1=f"{row['dbc_last']:.1f}",
+             ra=f"{row['abs_ratio']:.2f}", rv=f"{row['v1_ratio']:.2f}")
+
+
+# --------------------------------------------------------------------------
+def run_level_sweep(sc, levels: list[float],
+                    measure: Callable[[float], tuple],
+                    *, source: int = 1, freq: float = 1000.0,
+                    settle: float = 0.5,
+                    should_stop: Callable[[], bool] = lambda: False,
+                    on_step: Callable | None = None,
+                    restore: bool = True) -> list[dict]:
+    """Step the generator through ``levels`` and measure at each.
+
+    ``measure(freq)`` sets the instrument up for that frequency and returns
+    ``(result, volts, meta)``; ``on_step(i, n, point, result, volts, meta)``
+    is called after every level.  The generator is put back the way it was
+    unless ``restore`` is false, also when the sweep fails half-way.
+    """
+    if not has_generator(sc):
+        raise SweepError(t("err.sweep_no_generator"))
+    if not (math.isfinite(freq) and freq > 0):
+        raise SweepError(t("err.sweep_freq"))
+    saved = sc.gen_state(source)
+    points: list[dict] = []
+    try:
+        sc.gen_setup(source, freq=freq, vpp=levels[0] * SQRT8)
+        for i, level in enumerate(levels):
+            if should_stop():
+                break
+            back = sc.gen_amplitude(source, level * SQRT8)
+            end = time.time() + max(0.0, settle)
+            while time.time() < end and not should_stop():
+                time.sleep(0.05)
+            if should_stop():
+                break
+            r, v, meta = measure(freq)
+            pt = point_from_result(r, level, back)
+            pt["i"] = i
+            points.append(pt)
+            if on_step:
+                on_step(i, len(levels), pt, r, v, meta)
+    finally:
+        if restore:
+            try:
+                sc.gen_restore(source, saved)
+            except Exception:
+                pass
+    return points
+
+
+# --------------------------------------------------------------------------
+def write_sweep_csv(path: str, points: list[dict],
+                    orders: tuple[int, ...] = CLASSIFY_ORDERS) -> str:
+    """One row per level; per harmonic its Vrms, dBc and whether measured."""
+    head = ["set_vrms", "set_vpp", "readback_vpp", "v1_rms", "f0_hz",
+            "thd_f_pct", "thdn_f_pct", "noise_vrms", "floor_vrms"]
+    for k in orders:
+        head += [f"h{k}_vrms", f"h{k}_dbc", f"h{k}_measured"]
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(head)
+        for p in points:
+            row = [p[c] if p.get(c) is not None else "" for c in head[:9]]
+            for k in orders:
+                h = p["harmonics"].get(str(k))
+                row += ([f"{h['vrms']:.6e}", f"{h['dbc']:.2f}",
+                         int(h["measured"])] if h else ["", "", ""])
+            w.writerow([f"{x:.6g}" if isinstance(x, float) else x
+                        for x in row])
+    return path
+
+
+def format_sweep_text(points: list[dict], summary: list[dict]) -> str:
+    """The table and the verdicts, for the terminal."""
+    lines = [t("sweep.title"), "=" * 78,
+             "  " + t("sweep.table_head")]
+    for p in points:
+        h2 = p["harmonics"].get("2", {})
+        h3 = p["harmonics"].get("3", {})
+
+        def cell(h):
+            if not h:
+                return f"{'-':>18s}"
+            mark = "" if h["measured"] else "*"
+            return f"{h['dbc']:8.1f} {h['vrms'] * 1e6:8.1f}{mark:1s}"
+
+        lines.append(f"  {p['set_vrms']:8.4g} {p['v1_rms']:9.4f} "
+                     f"{p['thd_f_pct']:9.4f} {p['thdn_f_pct']:9.4f} "
+                     f"{cell(h2)} {cell(h3)}")
+    lines += ["  " + t("sweep.floor_note"), ""]
+    lines += ["  " + verdict_text(row) for row in summary]
+    return "\n".join(lines)

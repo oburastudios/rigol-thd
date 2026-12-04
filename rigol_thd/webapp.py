@@ -63,6 +63,11 @@ def _parse_excludes(spec):
 _DEMOS_CACHE: dict[str, list] = {}
 
 
+def _has_generator(sc) -> bool:
+    from .sweep import has_generator
+    return has_generator(sc)
+
+
 def _demo_list() -> list:
     """The bundled data sets, in the language that is currently selected."""
     lang = current_language()
@@ -151,6 +156,9 @@ class AppState:
         self.max_fail = 10      # stop after this many consecutive failures
         self.done = 0           # measurements completed in this run
         self.timeout = 30.0     # SCPI timeout [s]
+        # level sweep: the last one run, kept until the next one starts
+        self.sweep: dict | None = None
+        self.sweep_seq = -1
 
     # -- link --------------------------------------------------------
     def connect(self, resource: str, timeout: float | None = None):
@@ -237,6 +245,117 @@ class AppState:
         with self.lock:
             self.status = t("srv.stopping")
 
+    def start_sweep(self, body: dict):
+        """Start a level sweep; ``body`` is cfg plus a ``sweep`` object."""
+        from .sweep import SweepError, has_generator, level_steps
+        sw = body.get("sweep") or {}
+        levels = level_steps(_num(sw.get("start"), 0.1),
+                             _num(sw.get("stop"), 2.0),
+                             int(_num(sw.get("steps"), 8) or 8),
+                             "lin" if sw.get("spacing") == "lin" else "log")
+        freq = _num(sw.get("freq"), 1000.0)
+        if not freq or freq <= 0:
+            raise SweepError(t("err.sweep_freq"))
+        source = int(_num(sw.get("source"), 1) or 1)
+        if source not in (1, 2):
+            source = 1
+        settle = max(0.0, min(_num(sw.get("settle"), 0.5), 30.0))
+        cfg = {k: v for k, v in body.items() if k != "sweep"}
+        with self.lock:
+            if self.scope is None:
+                raise RuntimeError(t("err.connect_first"))
+            if self.busy:
+                raise RuntimeError(t("err.already_measuring"))
+            if not has_generator(self.scope):
+                raise SweepError(t("err.sweep_no_generator"))
+            self.busy = True
+            self.continuous = False
+            self.error = ""
+            self.done = 0
+            self.status = t("srv.sweep_start")
+            self.sweep = {"kind": "level", "active": True,
+                          "freq": freq, "source": source,
+                          "levels": levels, "i": 0, "n": len(levels),
+                          "points": [], "summary": [], "verdicts": [],
+                          "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "error": ""}
+            self.sweep_seq += 1
+        self.settings.remember_measure(cfg)
+        self.stop_flag.clear()
+        self.worker = threading.Thread(
+            target=self._run_sweep,
+            args=(cfg, levels, freq, source, settle), daemon=True)
+        self.worker.start()
+
+    def _run_sweep(self, cfg, levels, freq, source, settle):
+        from .sweep import run_level_sweep, summarize, verdict_text
+        sc = self.scope
+        try:
+            p = self._plan(cfg)
+            p["cont"] = False
+            if p["timeout"]:
+                try:
+                    sc.io.set_timeout(float(p["timeout"]))
+                except Exception:
+                    pass
+            analysis = dict(p["analysis"], f0=None)
+
+            def measure(f0):
+                self._set(status=t("srv.auto_setup"))
+                self._setup(sc, p, f0=f0, force_auto=True)
+                self._set(status=t("srv.reading"))
+                fs, v, meta = sc.read_waveform(
+                    p["ch"], mode=p["mode"], fmt=p["fmt"],
+                    max_points=p["cap"], retries=p["retries"],
+                    progress=lambda a, b: self._set(progress=(a, b)))
+                self._set(status=t("srv.analyzing"), progress=(0, 0))
+                return analyze(v, fs, meta=meta, **analysis), v, meta
+
+            def on_step(i, n, pt, r, v, meta):
+                self._publish(r, v, meta)
+                with self.lock:
+                    self.done = i + 1
+                    sw = self.sweep
+                    sw["points"].append(pt)
+                    sw["i"] = i + 1
+                    sw["summary"] = summarize(sw["points"])
+                    sw["verdicts"] = [verdict_text(row)
+                                      for row in sw["summary"]]
+                    self.sweep_seq += 1
+                    self.status = t("srv.sweep_step", i=i + 1, n=n,
+                                    level=f"{pt['set_vrms']:.4g}")
+
+            run_level_sweep(sc, levels, measure, source=source, freq=freq,
+                            settle=settle,
+                            should_stop=self.stop_flag.is_set,
+                            on_step=on_step)
+            with self.lock:
+                n_done = len(self.sweep["points"])
+                self.status = (t("srv.sweep_stopped", i=n_done,
+                                 n=len(levels))
+                               if n_done < len(levels)
+                               else t("srv.sweep_done", n=n_done))
+        except Exception as exc:
+            if not isinstance(exc, (ScopeError, ValueError)):
+                traceback.print_exc()
+            with self.lock:
+                self.error = str(exc)
+                self.status = t("srv.error")
+                if self.sweep is not None:
+                    self.sweep["error"] = str(exc)
+        finally:
+            with self.lock:
+                if self.sweep is not None:
+                    self.sweep["active"] = False
+                self.sweep_seq += 1
+            self._set(busy=False, continuous=False, progress=(0, 0))
+
+    def sweep_payload(self) -> dict | None:
+        with self.lock:
+            if self.sweep is None:
+                return None
+            return json.loads(json.dumps(self.sweep))      # a copy
+
     def _set(self, **kw):
         with self.lock:
             for k, v in kw.items():
@@ -320,45 +439,48 @@ class AppState:
         finally:
             self._set(busy=False, progress=(0, 0))
 
-    def _run(self, cfg: dict):
+    def _plan(self, cfg: dict) -> dict:
+        """The measurement settings, read from the interface's cfg."""
         prof = self.profile
-        sc = self.scope
-        try:
-            acq = cfg.get("acq", "HRESolution")
-            if acq not in ACQ:
-                acq = "HRESolution"
-            harm = int(cfg.get("harmonics") or prof["harmonics"])
-            cycles = int(cfg.get("cycles") or prof["cycles"])
-            avg = int(cfg.get("averages") or 16)
-            ch = int(cfg.get("ch") or 1)
-            cont = bool(cfg.get("continuous"))
-            interval = float(cfg.get("interval") or 5.0)
-
-            # --- advanced settings that mirror command-line options ------
-            auto = cfg.get("auto")
-            auto = True if auto is None else bool(auto)      # --auto
-            oversample = _num(cfg.get("oversample"), 6.0)    # --oversample
-            probe = _num(cfg.get("probe"), None)             # --probe
-            vdiv = _num(cfg.get("vdiv"), None)               # --vdiv
-            autoscale = cfg.get("autoscale")                 # --no-autoscale
-            autoscale = True if autoscale is None else bool(autoscale)
-            if vdiv:
-                autoscale = False
-            max_mem = int(_num(cfg.get("max_mem"), prof["max_mem"])
-                          or prof["max_mem"])
-            max_mem = max(1_000, min(max_mem, prof["max_mem"]))
-            mode = str(cfg.get("mode") or "RAW").upper()     # --mode
-            mode = mode if mode in ("RAW", "NORM") else "RAW"
-            fmt = str(cfg.get("fmt") or "WORD").upper()      # --fmt
-            fmt = fmt if fmt in ("WORD", "BYTE") else "WORD"
-            points = _num(cfg.get("points"), None)           # --points
-            cap = int(points) if points else max_mem
-            retries = int(_num(cfg.get("retries"), 2) or 0)  # --retries
-            max_fail = int(_num(cfg.get("max_fail"), 10) or 0)   # --max-fail
-            count = int(_num(cfg.get("count"), 0) or 0)      # --count
-            timeout = _num(cfg.get("timeout"), None)         # --timeout
-            trend = (cfg.get("trend") or "").strip() or self.trend   # --trend
-            analysis = dict(                                 # analysis group
+        acq = cfg.get("acq", "HRESolution")
+        if acq not in ACQ:
+            acq = "HRESolution"
+        harm = int(cfg.get("harmonics") or prof["harmonics"])
+        vdiv = _num(cfg.get("vdiv"), None)               # --vdiv
+        autoscale = cfg.get("autoscale")                 # --no-autoscale
+        autoscale = True if autoscale is None else bool(autoscale)
+        if vdiv:
+            autoscale = False
+        max_mem = int(_num(cfg.get("max_mem"), prof["max_mem"])
+                      or prof["max_mem"])
+        max_mem = max(1_000, min(max_mem, prof["max_mem"]))
+        mode = str(cfg.get("mode") or "RAW").upper()     # --mode
+        fmt = str(cfg.get("fmt") or "WORD").upper()      # --fmt
+        points = _num(cfg.get("points"), None)           # --points
+        auto = cfg.get("auto")
+        return dict(
+            acq=acq, harm=harm, vdiv=vdiv, autoscale=autoscale,
+            max_mem=max_mem,
+            cycles=int(cfg.get("cycles") or prof["cycles"]),
+            avg=int(cfg.get("averages") or 16),
+            ch=int(cfg.get("ch") or 1),
+            cont=bool(cfg.get("continuous")),
+            interval=float(cfg.get("interval") or 5.0),
+            auto=True if auto is None else bool(auto),       # --auto
+            oversample=_num(cfg.get("oversample"), 6.0),     # --oversample
+            probe=_num(cfg.get("probe"), None),              # --probe
+            mode=mode if mode in ("RAW", "NORM") else "RAW",
+            fmt=fmt if fmt in ("WORD", "BYTE") else "WORD",
+            cap=int(points) if points else max_mem,
+            retries=int(_num(cfg.get("retries"), 2) or 0),   # --retries
+            max_fail=int(_num(cfg.get("max_fail"), 10) or 0),    # --max-fail
+            count=int(_num(cfg.get("count"), 0) or 0),       # --count
+            timeout=_num(cfg.get("timeout"), None),          # --timeout
+            trend=(cfg.get("trend") or "").strip() or self.trend,  # --trend
+            coupling=cfg.get("coupling") or "AC",
+            bwlimit=cfg.get("bwlimit") or "auto",
+            f0=cfg.get("f0"),
+            analysis=dict(                                   # analysis group
                 f0=cfg.get("f0"),
                 max_harmonic=harm,
                 window=cfg.get("window") or DEFAULT_WINDOW,
@@ -369,34 +491,56 @@ class AppState:
                 sinefit_max=int(_num(cfg.get("sinefit_max"),
                                      prof["sinefit_max"])
                                 or prof["sinefit_max"]),
-            )
-            with self.lock:
-                self.max_fail = max_fail if max_fail > 0 else 10 ** 9
+            ),
+        )
 
-            if timeout:
+    @staticmethod
+    def _setup(sc, p: dict, *, f0=None, force_auto: bool = False):
+        """Configure the instrument for one measurement (--auto and friends).
+
+        A sweep passes the generator's frequency as ``f0`` and forces the
+        automatic set-up: the vertical scale has to follow every level.
+        """
+        acq, avg, ch = p["acq"], p["avg"], p["ch"]
+        if p["probe"] is not None or p["vdiv"] is not None:
+            sc.configure_channel(ch, probe=p["probe"], scale=p["vdiv"])
+        if p["auto"] or force_auto:
+            return sc.auto_setup(
+                ch, f0=f0 if f0 is not None else p["f0"],
+                cycles=p["cycles"], max_harmonic=p["harm"],
+                oversample=p["oversample"], acq=acq,
+                averages=avg if acq.startswith("AVER") else None,
+                coupling=p["coupling"], bwlimit=p["bwlimit"],
+                max_mem=p["max_mem"],
+                autoscale=p["autoscale"] or force_auto)
+        sc.configure_channel(
+            ch, coupling=p["coupling"],
+            bwlimit=None if p["bwlimit"] == "auto" else p["bwlimit"])
+        sc.configure_acquire(
+            acq, averages=avg if acq.startswith("AVER") else None)
+        return None
+
+    def _run(self, cfg: dict):
+        sc = self.scope
+        try:
+            p = self._plan(cfg)
+            acq, avg, ch = p["acq"], p["avg"], p["ch"]
+            cont, interval = p["cont"], p["interval"]
+            mode, fmt, cap = p["mode"], p["fmt"], p["cap"]
+            retries, count, trend = p["retries"], p["count"], p["trend"]
+            analysis, auto = p["analysis"], p["auto"]
+            with self.lock:
+                self.max_fail = (p["max_fail"] if p["max_fail"] > 0
+                                 else 10 ** 9)
+
+            if p["timeout"]:
                 try:
-                    sc.io.set_timeout(float(timeout))
+                    sc.io.set_timeout(float(p["timeout"]))
                 except Exception:
                     pass
 
             def _setup():
-                if probe is not None or vdiv is not None:
-                    sc.configure_channel(ch, probe=probe, scale=vdiv)
-                if auto:
-                    return sc.auto_setup(
-                        ch, f0=cfg.get("f0"), cycles=cycles,
-                        max_harmonic=harm, oversample=oversample, acq=acq,
-                        averages=avg if acq.startswith("AVER") else None,
-                        coupling=cfg.get("coupling") or "AC",
-                        bwlimit=cfg.get("bwlimit") or "auto",
-                        max_mem=max_mem, autoscale=autoscale)
-                sc.configure_channel(
-                    ch, coupling=cfg.get("coupling") or "AC",
-                    bwlimit=None if (cfg.get("bwlimit") or "auto") == "auto"
-                    else cfg.get("bwlimit"))
-                sc.configure_acquire(
-                    acq, averages=avg if acq.startswith("AVER") else None)
-                return None
+                return self._setup(sc, p)
 
             self._set(status=t("srv.auto_setup") if auto
                       else t("srv.setup"))
@@ -523,6 +667,12 @@ class AppState:
                 "reconnects": self.reconnects,
                 "can_restart": ALLOW_RESTART,
                 "version": __version__,
+                "sweep": ({"active": self.sweep["active"],
+                           "i": self.sweep["i"], "n": self.sweep["n"],
+                           "seq": self.sweep_seq}
+                          if self.sweep else None),
+                "can_sweep": bool(self.scope is not None
+                                  and _has_generator(self.scope)),
                 "language": current_language(),
                 "profile": self.profile["name"],
                 "hardware": self.profile["hardware"],
@@ -606,6 +756,11 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/benchmark":
                 from .tuning import benchmark
                 self._json(benchmark(250_000))
+            elif p == "/api/sweep":
+                pay = st.sweep_payload()
+                if pay is None:
+                    return self._err(t("err.no_sweep"), 404)
+                self._json(pay)
             elif p.startswith("/api/download/"):
                 self._download(p.rsplit("/", 1)[-1])
             elif p == "/healthz":
@@ -636,6 +791,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(st.state())
             elif p == "/api/measure":
                 st.start(body)
+                self._json(st.state())
+            elif p == "/api/sweep":
+                st.start_sweep(body)
                 self._json(st.state())
             elif p == "/api/restart":
                 if not ALLOW_RESTART:
@@ -715,6 +873,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- downloads -------------------------------------------------------
     def _download(self, kind: str):
         st = self.state
+        if kind in ("sweep", "sweep.csv", "sweep_json"):
+            return self._download_sweep(kind)
         with st.lock:
             last = st.last
         if last is None:
@@ -765,6 +925,23 @@ class Handler(BaseHTTPRequestHandler):
         ctype = ("application/json" if kind == "json"
                  else "text/csv; charset=utf-8")
         self._send(200, data, ctype, name)
+
+
+    def _download_sweep(self, kind: str):
+        from .sweep import write_sweep_csv
+        pay = self.state.sweep_payload()
+        if pay is None or not pay["points"]:
+            return self._err(t("err.no_sweep"), 404)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        if kind == "sweep_json":
+            return self._send(200, json.dumps(pay, indent=1).encode("utf-8"),
+                              "application/json", f"sweep_{stamp}.json")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sweep.csv")
+            write_sweep_csv(path, pay["points"])
+            with open(path, "rb") as fh:
+                data = fh.read()
+        self._send(200, data, "text/csv; charset=utf-8", f"sweep_{stamp}.csv")
 
 
 # --------------------------------------------------------------------------

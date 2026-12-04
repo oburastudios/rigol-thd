@@ -1,0 +1,315 @@
+"""The level sweep: steps, verdicts, the SCPI it sends, web and command line.
+
+Run with:  python3 tests/test_sweep.py
+
+No hardware: the simulation for the analysis side, the mock MSO5000 for
+the generator commands the real driver sends, and an in-process web server
+for the endpoints.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from rigol_thd import sweep as sw                              # noqa: E402
+from rigol_thd.analysis import analyze                        # noqa: E402
+from rigol_thd.i18n import set_language                       # noqa: E402
+from rigol_thd.scope import MSO5000, ScopeError               # noqa: E402
+from rigol_thd.simulate import SimScope                       # noqa: E402
+from tests.mock_mso5000 import MockScope                      # noqa: E402
+
+FAILS = []
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    print(f"  {'OK  ' if ok else 'FAIL'}  {label:46s} {detail}")
+    if not ok:
+        FAILS.append(label)
+
+
+def raises(fn, exc=Exception) -> bool:
+    try:
+        fn()
+    except exc:
+        return True
+    return False
+
+
+def verdicts(points) -> dict:
+    return {row["order"]: row["verdict"] for row in sw.summarize(points)}
+
+
+# --------------------------------------------------------------------------
+def test_steps() -> None:
+    print("steps and their limits")
+    lv = sw.level_steps(0.1, 1.0, 3)
+    check(lv == [0.1, 0.3162, 1.0], "logarithmic by default", str(lv))
+    lv = sw.level_steps(0.1, 0.3, 3, "lin")
+    check(lv == [0.1, 0.2, 0.3], "linear on request", str(lv))
+    check(sw.level_steps(1.0, 0.1, 2) == [1.0, 0.1],
+          "a falling sweep keeps its order")
+    check(raises(lambda: sw.level_steps(0.1, 20, 4), sw.SweepError),
+          "a level beyond 10 Vrms is refused")
+    check(raises(lambda: sw.level_steps(0.1, 1, 1), sw.SweepError),
+          "one step is not a sweep")
+    check(raises(lambda: sw.level_steps(0.1, 1, 99), sw.SweepError),
+          "nor are 99")
+    check(sw.parse_range("0.1:2:8") == (0.1, 2.0, 8),
+          "--sweep-level START:STOP:STEPS")
+    check(raises(lambda: sw.parse_range("0.1-2"), sw.SweepError),
+          "a malformed --sweep-level is refused")
+
+
+def test_verdicts() -> None:
+    print("\nwhere a harmonic comes from")
+    for s, want in ((0.02, "fixed"), (0.5, "mixed"), (1.0, "tracks"),
+                    (2.1, "grows"), (float("nan"), "unknown")):
+        check(sw.classify_slope(s) == want, f"slope {s} -> {want}")
+
+    def run(spec, levels=(0.1, 0.3, 1.0)):
+        sc = SimScope(spec)
+        return sw.run_level_sweep(
+            sc, list(levels), lambda f0: _sim_measure(sc, f0),
+            freq=1000.0, settle=0.0)
+
+    pts = run("sim:h3=-70,a2=2e-4,noise=2e-6,bits=0")
+    v = verdicts(pts)
+    check(v[2] == "fixed", "a fixed-amplitude H2 is the measurement", v[2])
+    check(v[3] == "tracks", "a constant-dBc H3 follows the signal", v[3])
+    check(v[4] == "unknown", "H4 in the noise is not judged", v[4])
+
+    # half fixed, half proportional at the middle of the sweep: mixed
+    pts = run("sim:h2=-70,a2=1e-4,noise=2e-6,bits=0", (0.05, 0.2, 0.8, 3.2))
+    v = verdicts(pts)
+    check(v[2] == "mixed", "fixed + proportional H2 is mixed", v[2])
+
+    # a harmonic growing as the square of the level: synthetic points
+    fake = [{"v1_rms": x, "harmonics": {"2": {"vrms": 1e-4 * x * x,
+                                              "dbc": 0, "measured": True}}}
+            for x in (0.1, 0.3, 1.0)]
+    row = sw.summarize(fake, orders=(2,))[0]
+    check(row["verdict"] == "grows", "a square-law H2 grows",
+          f"slope {row['slope']:.2f}")
+    narrow = [{"v1_rms": x, "harmonics": {"2": {"vrms": 1e-4, "dbc": 0,
+                                                "measured": True}}}
+              for x in (1.0, 1.2)]
+    row = sw.summarize(narrow, orders=(2,))[0]
+    check(row["verdict"] == "unknown" and row["slope"] is None,
+          "a sweep narrower than x1.5 is not judged")
+    check("H2" in sw.verdict_text(row), "and says so", sw.verdict_text(row)[:40])
+
+
+def _sim_measure(sc, f0):
+    sc.auto_setup(1, f0=f0, cycles=100, max_harmonic=8, max_mem=50_000)
+    fs, v, meta = sc.read_waveform(1)
+    return analyze(v, fs, meta=meta, max_harmonic=8, sinefit=False), v, meta
+
+
+def test_scpi() -> None:
+    print("\nthe real driver against the mock instrument")
+    srv = MockScope(points=100_000, srate=1e6, f0=1000.0, ampl=0.5,
+                    thd_h3_dbc=-60.0, h2_abs=3e-4, noise=5e-6,
+                    track_scale=True)
+    srv.start()
+    sc = MSO5000(f"127.0.0.1:{srv.port}", timeout=5.0)
+    try:
+        before = dict(srv.gen)
+
+        def measure(f0):
+            sc.auto_setup(1, f0=f0, cycles=50, max_harmonic=8,
+                          max_mem=100_000)
+            fs, v, meta = sc.read_waveform(1, max_points=100_000)
+            return (analyze(v, fs, meta=meta, max_harmonic=8,
+                            sinefit=False), v, meta)
+
+        t0 = time.time()
+        pts = sw.run_level_sweep(sc, [0.1, 0.3, 1.0], measure, source=2,
+                                 freq=2000.0, settle=0.0)
+        dt = time.time() - t0
+        cmds = [c.upper() for c in srv.commands]
+        check(len(pts) == 3, "three levels measured", f"{dt:.1f} s")
+        check(any(c.startswith(":SOURCE2:FUNCTION SIN") for c in cmds),
+              "generator 2 set to a sine")
+        check(any(c.startswith(":SOURCE2:FREQUENCY 2000") for c in cmds),
+              "at the requested frequency")
+        check(any(c.startswith(":SOURCE2:OUTPUT ON") for c in cmds),
+              "and its output switched on")
+        vpps = [c.split()[-1] for c in cmds
+                if c.startswith(":SOURCE2:VOLTAGE ")]
+        check("0.848528" in vpps and "2.82843" in vpps,
+              "Vrms sent as Vpp", ", ".join(vpps[:4]))
+        check(any(c.startswith(":SYSTEM:ERROR?") for c in cmds),
+              "the error queue is checked")
+        f0s = [round(p["f0_hz"]) for p in pts]
+        check(f0s == [2000, 2000, 2000], "the channel saw 2 kHz", str(f0s))
+        v1 = [round(p["v1_rms"], 3) for p in pts]
+        check(v1 == [0.1, 0.3, 1.0], "and the levels that were set", str(v1))
+        v = verdicts(pts)
+        check(v[2] == "fixed" and v[3] == "tracks",
+              "crosstalk H2 vs generator H3 told apart",
+              f"H2 {v[2]}, H3 {v[3]}")
+        check(srv.gen["output"] == before["output"]
+              and abs(srv.gen["vpp"] - before["vpp"]) < 1e-9
+              and abs(srv.gen["freq"] - before["freq"]) < 1e-9,
+              "the generator is put back afterwards",
+              f"output {srv.gen['output']}, {srv.gen['vpp']} Vpp")
+    finally:
+        sc.close()
+        srv.stop()
+
+    # an instrument without the generator option
+    srv = MockScope(points=20_000, reject_source=True)
+    srv.start()
+    sc = MSO5000(f"127.0.0.1:{srv.port}", timeout=5.0)
+    try:
+        try:
+            sw.run_level_sweep(sc, [0.1, 1.0], lambda f0: None, settle=0.0)
+            check(False, "a missing generator is a clear error", "no error")
+        except ScopeError as exc:
+            check("-113" in str(exc), "a missing generator is a clear error",
+                  str(exc)[:60])
+    finally:
+        sc.close()
+        srv.stop()
+
+
+# --------------------------------------------------------------------------
+def _http(base, path, body=None):
+    req = urllib.request.Request(base + path, method="POST" if body is not None
+                                 else "GET")
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, data=data, timeout=10) as fh:
+        raw = fh.read()
+        return (json.loads(raw) if fh.headers.get_content_type()
+                == "application/json" else raw.decode("utf-8"))
+
+
+def test_web() -> None:
+    print("\nthe web interface")
+    from http.server import ThreadingHTTPServer
+
+    from rigol_thd import webapp
+    from rigol_thd.settings import Settings
+    from rigol_thd.tuning import get_profile
+
+    tmp = tempfile.mkdtemp(prefix="rigol-thd-sweep-")
+    st = webapp.AppState(get_profile("desktop"),
+                         settings=Settings(os.path.join(tmp, "s.json")))
+    webapp.Handler.state = st
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), webapp.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        try:
+            _http(base, "/api/sweep")
+            check(False, "no sweep yet is a 404")
+        except urllib.error.HTTPError as exc:
+            check(exc.code == 404, "no sweep yet is a 404")
+
+        _http(base, "/api/connect", {"resource": "demo:amp"})
+        s = _http(base, "/api/state")
+        check(s["can_sweep"] is False, "a demo recording cannot sweep")
+        try:
+            _http(base, "/api/sweep", {"sweep": {"start": 0.1, "stop": 1}})
+            check(False, "and the endpoint refuses it")
+        except urllib.error.HTTPError as exc:
+            check(exc.code == 400, "and the endpoint refuses it",
+                  exc.read().decode()[:50])
+
+        _http(base, "/api/connect",
+              {"resource": "sim:h3=-70,a2=2e-4,noise=2e-6,bits=0"})
+        s = _http(base, "/api/state")
+        check(s["can_sweep"] is True, "the simulation can")
+        _http(base, "/api/sweep", {
+            "harmonics": 8, "cycles": 100, "max_mem": 50_000,
+            "sinefit": False,
+            "sweep": {"start": 0.1, "stop": 1.0, "steps": 4, "freq": 500,
+                      "settle": 0}})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            s = _http(base, "/api/state")
+            if not s["busy"]:
+                break
+            time.sleep(0.1)
+        d = _http(base, "/api/sweep")
+        check(len(d["points"]) == 4 and not d["active"] and not d["error"],
+              "four levels measured", f"{time.time() - t0:.1f} s, "
+              f"status: {s['status']}")
+        check(round(d["points"][0]["f0_hz"]) == 500, "at the generator's f0")
+        v = {r["order"]: r["verdict"] for r in d["summary"]}
+        check(v[2] == "fixed" and v[3] == "tracks", "verdicts in the payload",
+              f"H2 {v[2]}, H3 {v[3]}")
+        check(len(d["verdicts"]) == len(d["summary"])
+              and d["verdicts"][0].startswith("H2"), "with their sentences")
+        check(s["sweep"]["i"] == 4 and s["seq"] >= 3,
+              "/api/state follows it, and each level is a result",
+              f"seq {s['seq']}")
+        csv = _http(base, "/api/download/sweep")
+        check(csv.startswith("set_vrms,") and csv.count("\n") == 5,
+              "the CSV download", f"{csv.count(chr(10))} lines")
+        page = _http(base, "/")
+        check('id="bsweep"' in page and "Level sweep" in page,
+              "the page carries the sweep card")
+    finally:
+        st.disconnect()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_cli() -> None:
+    print("\nthe command line")
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "run")
+        p = subprocess.run(
+            [sys.executable, "-m", "rigol_thd", "--lang", "en",
+             "--sim", "sim:h3=-70,a2=2e-4,noise=2e-6,bits=0",
+             "--sweep-level", "0.1:1:3", "--gen-freq", "800",
+             "--harmonics", "8", "--no-sinefit", "--sweep-settle", "0",
+             "--out", out],
+            cwd=ROOT, capture_output=True, text=True, timeout=120)
+        check(p.returncode == 0, "--sweep-level runs", f"exit {p.returncode}")
+        check("does not follow the level" in p.stdout
+              and "follows the level (slope" in p.stdout,
+              "and prints the verdicts")
+        check(os.path.exists(out + "_sweep.csv")
+              and os.path.exists(out + "_sweep.json"),
+              "--out writes the CSV and the JSON")
+        if os.path.exists(out + "_sweep.json"):
+            with open(out + "_sweep.json", encoding="utf-8") as fh:
+                j = json.load(fh)
+            check(j["freq"] == 800 and len(j["points"]) == 3,
+                  "with the frequency and every level")
+        p = subprocess.run(
+            [sys.executable, "-m", "rigol_thd", "--lang", "en", "--demo",
+             "--sweep-level", "0.1:1:3"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60)
+        check(p.returncode != 0 and "no generator" in (p.stdout + p.stderr),
+              "a demo recording is refused", f"exit {p.returncode}")
+
+
+def main() -> int:
+    set_language("en")
+    test_steps()
+    test_verdicts()
+    test_scpi()
+    test_web()
+    test_cli()
+    print("=" * 84)
+    print("all tests passed" if not FAILS
+          else f"{len(FAILS)} check(s) failed: {', '.join(FAILS)}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

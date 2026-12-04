@@ -658,6 +658,72 @@ class MSO5000:
             time.sleep(0.25)
         return float("nan")
 
+    # -- built-in generator (the AWG option, :SOURce<n>) --------------------
+    # Amplitudes are peak-to-peak, as the instrument's own menu has them.
+    def gen_errors(self) -> list[str]:
+        """Drain the instrument's error queue; [] when it is empty."""
+        out = []
+        for _ in range(10):
+            txt = self.query(":SYSTem:ERRor?").strip()
+            code = txt.split(",", 1)[0].strip()
+            try:
+                if int(float(code)) == 0:
+                    break
+            except ValueError:
+                break
+            out.append(txt)
+        return out
+
+    def _gen_check(self, what: str) -> None:
+        errs = self.gen_errors()
+        if errs:
+            raise ScopeError(t("err.gen_rejected", what=what,
+                               error="; ".join(errs)))
+
+    def gen_state(self, src: int = 1) -> dict:
+        """What the generator is doing now, to put it back afterwards."""
+        self.gen_errors()                         # start from a clean queue
+        out = {}
+        for key, cmd in (("func", "FUNCtion"), ("freq", "FREQuency"),
+                         ("vpp", "VOLTage"), ("offset", "VOLTage:OFFSet"),
+                         ("output", "OUTPut")):
+            out[key] = self.query(f":SOURce{src}:{cmd}?").strip()
+        self._gen_check(t("sweep.gen_read"))
+        return out
+
+    def gen_setup(self, src: int = 1, *, freq: float, vpp: float,
+                  offset: float = 0.0) -> None:
+        """A sine of ``vpp`` at ``freq`` on generator ``src``, output on."""
+        self.write(f":SOURce{src}:FUNCtion SINusoid")
+        self.write(f":SOURce{src}:FREQuency {freq:.6g}")
+        self.write(f":SOURce{src}:VOLTage {vpp:.6g}")
+        self.write(f":SOURce{src}:VOLTage:OFFSet {offset:.6g}")
+        self.write(f":SOURce{src}:OUTPut ON")
+        self.wait()
+        self._gen_check(t("sweep.gen_setup"))
+
+    def gen_amplitude(self, src: int, vpp: float) -> float:
+        """Set the amplitude; returns what the instrument reports back."""
+        self.write(f":SOURce{src}:VOLTage {vpp:.6g}")
+        self.wait()
+        self._gen_check(t("sweep.gen_level", vpp=f"{vpp:.4g}"))
+        return self.query_float(f":SOURce{src}:VOLTage?")
+
+    def gen_restore(self, src: int, state: dict) -> None:
+        """Put back what gen_state saw (each setting that could be read)."""
+        if state.get("func"):
+            self.write(f":SOURce{src}:FUNCtion {state['func']}")
+        for key, cmd in (("freq", "FREQuency"), ("vpp", "VOLTage"),
+                         ("offset", "VOLTage:OFFSet")):
+            if state.get(key):
+                self.write(f":SOURce{src}:{cmd} {state[key]}")
+        out = str(state.get("output", "")).upper()
+        if out:
+            on = out in ("1", "ON")
+            self.write(f":SOURce{src}:OUTPut {'ON' if on else 'OFF'}")
+        self.wait()
+        self.gen_errors()
+
     # -- vertical autoscale ------------------------------------------------
     def vertical_autoscale(self, ch: int, fill: float = 0.80,
                            iterations: int = 5, settle: float = 0.35) -> dict:

@@ -80,6 +80,7 @@ With an oscilloscope on the bench the only difference is the address:
 - [Windows](#windows)
 - [Command line](#command-line)
 - [Python API](#python-api)
+- [Level sweep: where a harmonic comes from](#level-sweep-where-a-harmonic-comes-from)
 - [How low you can go with an MSO5104](#how-low-you-can-go-with-an-mso5104)
 - [The two analysis methods](#the-two-analysis-methods)
 - [What the metrics mean](#what-the-metrics-mean)
@@ -916,6 +917,7 @@ come out with real text rather than the Courier fallback.
 | analysis | `--f0`, `--harmonics`, `--window`, `--kaiser-beta`, `--hp`, `--bw`, `--exclude F1:F2`, `--no-sinefit`, `--sinefit-max`, `--limit` | analysis parameters |
 | output | `--out`, `--format`, `--dark`, `--quiet`, `--json-stdout`, `--lang`, `--list-languages` | report files and language |
 | continuous | `--watch`, `--count`, `--trend` | repeated measurement and the trend log (a dropout does not stop it) |
+| level sweep | `--sweep-level START:STOP:STEPS`, `--gen-freq`, `--gen-source`, `--sweep-settle` | step the built-in generator and tell where each harmonic comes from |
 | appliance mode | `--web [PORT]`, `--bind`, `--connect`, `--profile`, `--state-file`, `--no-restart`, `--benchmark` | Pi/web interface, hardware profile, settings file, restart button, speed test |
 
 `--format` takes: `txt, csv, json, pdf, png, html, wave, spectrum` (comma
@@ -954,6 +956,66 @@ print(format_text(r, meta))
 `analyze()` knows nothing about instruments — it works on an array of volts
 from any source. A full frequency sweep is in
 [`examples/api_example.py`](examples/api_example.py).
+
+---
+
+## Level sweep: where a harmonic comes from
+
+A single measurement says *how much* distortion there is; it cannot say
+*whose* it is. The MSO5000's own generator, its ADC and the crosstalk
+between its channels all leave harmonics in the spectrum, and at -60 dBc
+they look exactly like the device's. A level sweep tells them apart: the
+generator is stepped from one level to another, the full automatic setup
+and a measurement run at every step, and each harmonic's absolute level is
+compared with the fundamental's on log-log axes.
+
+| Slope | What the harmonic does | Where it comes from |
+|---|---|---|
+| ~ 0 | stays put while the signal grows; its dBc falls | the measurement: quantisation floor, crosstalk, the ADC |
+| ~ 1 | grows with the signal; its dBc stays constant | it comes in with the signal: the generator or the source |
+| > 1 | grows faster than the signal; its dBc rises | a non-linearity that worsens with level, or clipping ahead |
+| in between | | more than one cause |
+
+A harmonic that is lost in the noise at a level (less than 15 dB above the
+noise of one FFT bin) is marked `*` and left out of the fit: the floor does
+not change with level, so it would pull the slope towards zero and make a
+real harmonic look like an artefact. Averaging (`AVER`) or a higher level
+lifts it clear.
+
+**In the web interface** the *Level sweep* card takes the generator (1 or
+2), the frequency, the start and stop levels in volts rms, the number of
+(logarithmic) steps and a settling time. Everything else (acquisition,
+averages, harmonics, band, sine fit) comes from the measurement settings.
+The chart shows H2, H3 and THD+N in dBc against the measured fundamental;
+below it are one sentence per harmonic, the table, and CSV/JSON downloads.
+*Stop* ends the sweep after the current level.
+
+**From the command line:**
+
+```bash
+rigol-thd --scope 192.168.1.50 --sweep-level 0.1:1:6 --gen-freq 1000 \
+          --acq AVER --averages 64 --out run/sweep
+```
+
+writes `run/sweep_sweep.csv` and `run/sweep_sweep.json`. `--gen-source 2`
+picks the second generator, `--sweep-settle` the wait after each change.
+
+Connect the generator's output to the measured channel, either directly
+(to measure the generator and the instrument) or through the device under
+test. Afterwards the generator is put back as it was (function, frequency,
+amplitude, offset, output on or off), also when the sweep stops early or
+fails. Its range depends on the model: typically up to 5 Vpp (about
+1.77 Vrms) into high impedance; the instrument refuses what it cannot do,
+and the program reports the SCPI error instead of measuring something
+else. Without the generator option the same error says so. The bundled
+recordings (`demo`) cannot follow a generator; the simulation can:
+
+```bash
+rigol-thd --sim "sim:h3=-70,a2=2e-4,noise=2e-6" --sweep-level 0.1:1:5
+```
+
+(`hK=` is a harmonic in dBc that follows the level, `aK=` one of a fixed
+amplitude in volts peak that does not.)
 
 ---
 
@@ -1162,6 +1224,14 @@ For reference, or to adapt for a script of your own:
 :WAVeform:PREamble?                format,type,points,count,xinc,xorig,xref,yinc,yorig,yref
 :WAVeform:STARt / :WAVeform:STOP   block boundaries (required in RAW mode)
 :WAVeform:DATA?                    IEEE 488.2 definite-length block
+
+level sweep only (the built-in generator):
+:SOURce<n>:FUNCtion SINusoid       a sine
+:SOURce<n>:FREQuency <Hz>
+:SOURce<n>:VOLTage <Vpp>          amplitude, peak to peak
+:SOURce<n>:VOLTage:OFFSet <V>
+:SOURce<n>:OUTPut ON|OFF
+:SYSTem:ERRor?                     checked after the generator commands
 ```
 
 The voltage conversion is `V = (raw_code − yorigin − yreference) × yincrement`,
@@ -1180,6 +1250,7 @@ rigol_thd/
   scope.py       the MSO5000 SCPI driver; raw socket and pyvisa transports
   demo.py        the bundled recordings and DemoScope
   simulate.py    a parametric signal generator (SimScope)
+  sweep.py       the level sweep: steps, the loop, slope verdicts, CSV
   waveio.py      reading waveforms from CSV / NPY files
   webapp.py      stdlib HTTP server, measurement worker, JSON API
   webpage.py     the single-file web interface (canvas charts, no CDN)
@@ -1203,6 +1274,7 @@ tests/
   test_demo.py        the bundled data sets
   test_i18n.py        locale files, fallback, user overrides
   test_pdf.py         the PDF writer and the report
+  test_sweep.py       the level sweep: verdicts, SCPI, web, command line
   test_web_params.py  every command-line option has a control in the interface
   test_web_apply.py   values sent from the interface really take effect
   test_restart.py     restarting from the interface
@@ -1249,6 +1321,7 @@ python3 tests/test_demo.py         # the data sets in detail
 python3 tests/test_faults.py       # dropouts and interruptions
 python3 tests/test_i18n.py         # locale files, fallback, user overrides
 python3 tests/test_pdf.py          # the PDF writer and the report
+python3 tests/test_sweep.py        # the level sweep, end to end
 python3 tests/test_web_params.py   # command line <-> web interface
 python3 tests/test_web_apply.py    # every web parameter really takes effect
 python3 tests/test_platform.py     # the Windows and Unix branches, side by side

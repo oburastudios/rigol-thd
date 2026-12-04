@@ -266,9 +266,19 @@ progress::-moz-progress-bar{background:var(--accent);border-radius:99px}
 .sw3{background:var(--s3);border-radius:50%}
 .swn{width:14px;height:0;border-top:2px dashed var(--mut)}
 .cv{position:relative}
+.mk{border-radius:50%}
+.mk.k1{background:var(--s1)}.mk.k2{background:var(--s2)}.mk.k3{background:var(--s3)}
+.swverd{margin:12px 0;padding:0;list-style:none;font-size:.84rem}
+.swverd li{padding:6px 10px;border-left:3px solid var(--line);margin:4px 0}
+.swverd li.fixed{border-left-color:var(--warnline)}
+.swverd li.tracks{border-left-color:var(--s3)}
+.swverd li.grows,.swverd li.mixed{border-left-color:var(--s2)}
+td.nm{color:var(--faint)}
+#swtbl th:last-child,#swtbl td:last-child{text-align:right}
+#swtbl th .u{text-transform:none}
 canvas{display:block;width:100%;touch-action:none}
-#csp{height:330px} #cwv{height:210px}
-@media(max-width:620px){#csp{height:250px} #cwv{height:165px}}
+#csp{height:330px} #cwv{height:210px} #csw{height:300px}
+@media(max-width:620px){#csp{height:250px} #cwv{height:165px} #csw{height:230px}}
 #tip{position:absolute;pointer-events:none;display:none;
  background:var(--raise);border:1px solid var(--line);border-radius:var(--r-sm);
  padding:7px 10px;font-size:.76rem;line-height:1.45;box-shadow:var(--shadow);
@@ -526,6 +536,53 @@ td:last-child{color:var(--mut);font-size:.78rem}
   <div class="card-body" id="warns"></div>
 </section>
 
+<section class="card" id="sweepcard">
+  <div class="card-head"><h2>{{web.sweep}}</h2>
+    <span class="sub">{{web.sweep_sub}}</span>
+    <div class="legend" id="swleg" style="display:none">
+      <span><i class="mk k2"></i>H2</span>
+      <span><i class="mk k3"></i>H3</span>
+      <span><i class="mk k1"></i>THD+N</span>
+    </div></div>
+  <div class="card-body">
+  <div class="ctl">
+    <label title="{{web.sweep_source_tip}}">{{web.sweep_source}}
+      <select id="swsrc"><option value="1">1</option><option value="2">2</option>
+      </select></label>
+    <label>{{web.sweep_freq}}<input id="swf" class="mono" value="1000"></label>
+    <label title="{{web.sweep_level_tip}}">{{web.sweep_from}}
+      <input id="swa" class="mono" value="0.1"></label>
+    <label title="{{web.sweep_level_tip}}">{{web.sweep_to}}
+      <input id="swb" class="mono" value="1"></label>
+    <label>{{web.sweep_steps}}<input id="swn" type="number" value="6" min="2"
+      max="50"></label>
+    <label title="{{web.sweep_settle_tip}}">{{web.sweep_settle}}
+      <input id="sws" type="number" value="0.5" min="0" max="30" step="0.1">
+      </label>
+  </div>
+  <div class="actions">
+    <button id="bsweep" class="btn primary" disabled>{{web.sweep_run}}</button>
+    <span class="grow"></span>
+    <span class="stat" id="swstat"></span>
+  </div>
+  <div class="small" id="swnote" style="margin:4px 2px 0">{{web.sweep_note}}</div>
+  <div id="swres" style="display:none;margin-top:14px">
+    <div class="cv"><canvas id="csw" height="300"></canvas></div>
+    <ul class="swverd" id="swverd"></ul>
+    <div class="tablewrap">
+    <table id="swtbl"><thead><tr><th>{{web.sw_set}}</th><th>{{web.sw_v1}}</th>
+      <th>THD %</th><th>THD+N %</th><th>H2 <span class="u">dBc</span></th><th>H2 <span class="u">&micro;V</span></th>
+      <th>H3 <span class="u">dBc</span></th><th>H3 <span class="u">&micro;V</span></th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="small" style="margin:8px 2px">{{web.sw_floor_note}}</div>
+    <div class="dl">
+      <a href="/api/download/sweep">{{web.dl_sweep_csv}}</a>
+      <a href="/api/download/sweep_json">{{web.dl_sweep_json}}</a>
+    </div>
+  </div>
+  </div>
+</section>
+
 <section class="card">
   <div class="card-head"><h2>{{web.download}}</h2></div>
   <div class="card-body">
@@ -750,7 +807,7 @@ function drawWave(){
   d.v.forEach((v,i)=>{i?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v));});
   g.stroke();g.restore();}
 
-function redraw(){drawSpectrum();drawWave();}
+function redraw(){drawSpectrum();drawWave();drawSweep();}
 addEventListener('resize',()=>{clearTimeout(window._rt);
   window._rt=setTimeout(redraw,120);});
 
@@ -1005,6 +1062,77 @@ $('brestart').onclick=async()=>{
     setTimeout(waitBack,500);};
   setTimeout(waitBack,900);};
 
+// ---- level sweep -----------------------------------------------------
+const SW={seq:-1,data:null};
+$('bsweep').onclick=()=>{const n=id=>parseFloat($(id).value);
+  api('/api/sweep',Object.assign(cfg(),{continuous:false,sweep:{
+    source:+$('swsrc').value,freq:n('swf'),start:n('swa'),stop:n('swb'),
+    steps:parseInt($('swn').value,10),settle:n('sws')}}))
+  .then(poll).catch(fail);};
+
+function showSweep(d){SW.data=d;
+  const has=!!(d&&d.points&&d.points.length);
+  $('swres').style.display=has?'':'none';
+  $('swleg').style.display=has?'':'none';
+  if(!has)return;
+  const cell=h=>!h?'<td>-</td><td>-</td>':
+    '<td class="mono'+(h.measured?'':' nm')+'">'+f2(h.dbc,1)+
+    (h.measured?'':'*')+'</td><td class="mono'+(h.measured?'':' nm')+'">'+
+    f2(h.vrms*1e6,1)+'</td>';
+  $('swtbl').tBodies[0].innerHTML=d.points.map(p=>
+    '<tr><td class="mono">'+eng(p.set_vrms,'V',3)+'</td>'+
+    '<td class="mono">'+eng(p.v1_rms,'V',4)+'</td>'+
+    '<td class="mono">'+f2(p.thd_f_pct,4)+'</td>'+
+    '<td class="mono">'+f2(p.thdn_f_pct,4)+'</td>'+
+    cell(p.harmonics['2'])+cell(p.harmonics['3'])+'</tr>').join('');
+  $('swverd').innerHTML=(d.summary||[]).map((row,i)=>
+    '<li class="'+esc(row.verdict)+'">'+esc((d.verdicts||[])[i]||'')+'</li>'
+    ).join('');
+  drawSweep();}
+
+function drawSweep(){
+  const cv=$('csw'),d=SW.data;
+  if(!cv||!d||!d.points||!d.points.length||$('swres').style.display==='none')
+    return;
+  const {g,w,h}=prep(cv);
+  const P=d.points.filter(p=>p.v1_rms>0);
+  if(!P.length)return;
+  const M={l:54,r:14,t:14,b:38},x0=M.l,x1=w-M.r,y0=M.t,y1=h-M.b;
+  let xa=Math.min(...P.map(p=>p.v1_rms)),xb=Math.max(...P.map(p=>p.v1_rms));
+  if(xb<xa*1.2){xa/=1.5;xb*=1.5;}
+  const la=Math.log10(xa)-0.06,lb=Math.log10(xb)+0.06;
+  const db=p=>20*Math.log10(Math.max(p.thdn_f_pct/100,1e-12));
+  const ser=[['2','--s2'],['3','--s3']];
+  const ys=[];
+  P.forEach(p=>{ser.forEach(([k])=>{const q=p.harmonics[k];
+    if(q&&isFinite(q.dbc))ys.push(q.dbc);});
+    if(p.thdn_f_pct>0)ys.push(db(p));});
+  if(!ys.length)return;
+  const lo=Math.floor((Math.min(...ys)-3)/10)*10,
+        hi=Math.ceil((Math.max(...ys)+3)/10)*10;
+  const X=v=>x0+(Math.log10(v)-la)/(lb-la)*(x1-x0);
+  const Y=v=>y1-(v-lo)/(hi-lo)*(y1-y0);
+  const xt=[];
+  for(let e=Math.floor(la);e<=Math.ceil(lb);e++)[1,2,5].forEach(m=>{
+    const v=m*Math.pow(10,e),l=Math.log10(v);
+    if(l>=la&&l<=lb)xt.push({p:X(v),s:eng(v,'V',3)});});
+  const yt=niceTicks(lo,hi,5).map(v=>({p:Y(v),s:String(Math.round(v))}));
+  axes(g,w,h,M,xt,yt,tr('web.sw_xlab'),'dBc');
+  g.save();g.beginPath();g.rect(x0,y0,x1-x0,y1-y0);g.clip();
+  const trace=(pts,col,dash)=>{if(pts.length<1)return;
+    g.strokeStyle=col;g.lineWidth=1.8;g.setLineDash(dash||[]);g.beginPath();
+    pts.forEach((q,i)=>{i?g.lineTo(X(q[0]),Y(q[1])):g.moveTo(X(q[0]),Y(q[1]));});
+    g.stroke();g.setLineDash([]);
+    pts.forEach(q=>{g.beginPath();g.arc(X(q[0]),Y(q[1]),3.6,0,2*Math.PI);
+      if(q[2]){g.fillStyle=col;g.fill();}
+      else{g.fillStyle=cssv('--surface');g.fill();g.lineWidth=1.5;
+        g.strokeStyle=col;g.stroke();}});};
+  trace(P.filter(p=>p.thdn_f_pct>0).map(p=>[p.v1_rms,db(p),true]),
+        cssv('--s1'),[5,4]);
+  ser.forEach(([k,c])=>trace(P.filter(p=>p.harmonics[k]).map(p=>
+    [p.v1_rms,p.harmonics[k].dbc,p.harmonics[k].measured]),cssv(c)));
+  g.restore();}
+
 async function poll(){
   if(restarting)return;              // the restart runs its own polling
   let st; try{st=await api('/api/state');}
@@ -1041,6 +1169,14 @@ async function poll(){
   $('bconn').textContent=st.connected?tr('web.disconnect'):tr('web.connect');
   $('bonce').disabled=$('bcont').disabled=!st.connected||st.busy;
   $('bstop').disabled=!st.busy;
+  $('bsweep').disabled=!st.connected||st.busy||!st.can_sweep;
+  $('swnote').textContent=(st.connected&&!st.can_sweep)?
+    tr('web.sweep_no_gen'):tr('web.sweep_note');
+  const sw=st.sweep;
+  $('swstat').textContent=sw&&sw.active?
+    fmt('web.sweep_progress',{i:sw.i,n:sw.n}):'';
+  if(sw&&sw.seq!==SW.seq){SW.seq=sw.seq;
+    try{showSweep(await api('/api/sweep'));}catch(e){}}
   if(st.busy&&st.progress&&st.progress[1]>1){$('pg').style.display='';
     $('pg').max=st.progress[1];$('pg').value=st.progress[0];}
   else $('pg').style.display='none';

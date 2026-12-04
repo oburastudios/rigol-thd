@@ -66,6 +66,17 @@ EXEMPT = {
     "--benchmark": "the /api/benchmark endpoint",
     "--gui": "a separate interface",
     "--selftest": "a command-line check",
+    "--sweep-level": "the Level sweep card (from, to, steps)",
+    "--gen-freq": "the Level sweep card (frequency)",
+    "--gen-source": "the Level sweep card (generator)",
+    "--sweep-settle": "the Level sweep card (settle)",
+}
+
+#: The sweep options are not measurement settings: they have their own
+#: card, whose fields have to exist all the same.
+SWEEP_FIELDS = {
+    "--sweep-level": ("swa", "swb", "swn"), "--gen-freq": ("swf",),
+    "--gen-source": ("swsrc",), "--sweep-settle": ("sws",),
 }
 
 
@@ -135,6 +146,12 @@ def main() -> int:
     for opt in opts:
         if opt in EXEMPT:
             print(f"    --    {opt:18s}  {EXEMPT[opt]}")
+
+    for opt, fields in SWEEP_FIELDS.items():
+        gone = [f for f in fields if f not in ids]
+        if gone:
+            print(f"\n  FAIL  {opt}: no field {gone} on the sweep card")
+            fails += 1
 
     # are the form fields really on the page (the ids cfg() uses)?
     missing = [m for m in re.findall(r"\$\('([a-z_][a-z0-9_]*)'\)", PAGE)
