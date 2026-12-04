@@ -142,6 +142,25 @@ def test_verdicts() -> None:
     check(any("0.63, 1" in n for n in sw.notes("fixed", pts)),
           "and the notes name them")
 
+    # the real sweep of 4 December 14:14: the first level read the top
+    # level's record (clipped), the next five one and the same record
+    def rec(level, v1, thd, clipped=False):
+        return {"set_vrms": level, "v1_rms": v1, "thd_f_pct": thd,
+                "clipped": clipped,
+                "harmonics": {"2": {"vrms": 1e-4, "dbc": -60.0,
+                                    "measured": True}}}
+    real = [rec(0.1, 0.8369, 10.4691, True)] + [
+        rec(x, 0.1562, 0.2925) for x in (0.1585, 0.2512, 0.3981, 0.631, 1.0)]
+    check(sw.suspect(real) == {2, 3, 4, 5},
+          "a repeated record is caught, its first reading kept",
+          str(sorted(sw.suspect(real))))
+    good = [rec(x, x * 0.5, 0.1 + x) for x in (0.1, 0.2, 0.4, 0.8)]
+    check(not sw.suspect(good),
+          "a divider between generator and input is not suspect")
+    good[1]["v1_rms"] = 0.2
+    check(sw.suspect(good) == {1}, "a level off the common ratio is")
+    check(any("?" in n for n in sw.notes("fixed", real)), "and noted")
+
     # a harmonic growing as the square of the level: synthetic points
     fake = [{"v1_rms": x, "harmonics": {"2": {"vrms": 1e-4 * x * x,
                                               "dbc": 0, "measured": True}}}
@@ -212,6 +231,33 @@ def test_scpi() -> None:
               and abs(srv.gen["freq"] - before["freq"]) < 1e-9,
               "the generator is put back afterwards",
               f"output {srv.gen['output']}, {srv.gen['vpp']} Vpp")
+    finally:
+        sc.close()
+        srv.stop()
+
+    # Seen on the real instrument (4 December, 14:14): with the scale held,
+    # a short RUN/STOP did not renew the deep-memory record, and every
+    # level read an older one.  The mock renews it only on :SINGle.
+    srv = MockScope(points=100_000, srate=1e6, ampl=0.5, vdiv=0.5,
+                    noise=5e-6, track_scale=True, capture_on_single=True)
+    srv.start()
+    sc = MSO5000(f"127.0.0.1:{srv.port}", timeout=5.0)
+    try:
+        def held(f0, autoscale=False):
+            sc.auto_setup(1, f0=f0, cycles=50, max_harmonic=8,
+                          max_mem=100_000, autoscale=autoscale)
+            fs, v, meta = sc.read_waveform(1, max_points=100_000)
+            return (analyze(v, fs, meta=meta, max_harmonic=8,
+                            sinefit=False), v, meta)
+
+        levels = [0.1, 0.2, 0.4, 0.8]
+        pts = sw.run_level_sweep(sc, levels, held, settle=0.0,
+                                 fix_scale=lambda f0: held(f0, True))
+        ratios = [p["v1_rms"] / p["set_vrms"] for p in pts]
+        check(all(abs(r - 1.0) < 0.05 for r in ratios),
+              "every level reads its own record (fresh capture)",
+              " ".join(f"{r:.2f}" for r in ratios))
+        check(not sw.suspect(pts), "and none is suspect")
     finally:
         sc.close()
         srv.stop()

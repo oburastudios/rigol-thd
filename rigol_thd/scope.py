@@ -557,12 +557,22 @@ class MSO5000:
     def trigger_status(self) -> str:
         return self.query(":TRIGger:STATus?").upper()
 
-    def acquire_single(self, timeout: float = 10.0) -> bool:
-        """Take one trigger and wait for the capture to finish."""
+    def acquire_single(self, timeout: float = 10.0,
+                       min_wait: float = 0.0) -> bool:
+        """Take one trigger and wait for the capture to finish.
+
+        Right after :SINGle the status can still say STOP from before, so a
+        STOP only counts once the scope has been seen armed, or after
+        ``min_wait`` (the record's own length, at least).
+        """
         self.write(":SINGle")
         t0 = time.time()
+        armed = False
         while time.time() - t0 < timeout:
-            if self.trigger_status().startswith("STOP"):
+            st = self.trigger_status()
+            if not st.startswith("STOP"):
+                armed = True
+            elif armed or time.time() - t0 >= min_wait:
                 return True
             time.sleep(0.05)
         self.stop()
@@ -816,9 +826,17 @@ class MSO5000:
         if averages and acq.upper().startswith("AVER"):
             self.average_settle(averages)
         else:
-            self.run()
-            time.sleep(max(0.3, min(2.0, tdiv * 12)))
-            self.stop()
+            # A capture taken after every change above.  RUN, a short
+            # sleep and STOP is not one: at a deep memory the scope may not
+            # have finished a new frame in that time, and the RAW read then
+            # returns the previous one -- in a level sweep with the scale
+            # held, the previous level's (seen on the real instrument).
+            record = tdiv * 10.0
+            if not self.acquire_single(timeout=max(10.0, record * 4 + 5.0),
+                                       min_wait=record + 0.3):
+                self.run()
+                time.sleep(max(0.3, min(2.0, tdiv * 12)))
+                self.stop()
 
         fs = self.sample_rate()
         depth_actual = self.mem_depth()

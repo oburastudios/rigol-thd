@@ -31,7 +31,8 @@ class MockScope:
                  thd_h3_dbc: float = -55.0, vdiv: float = 0.35,
                  noise: float = 2e-5, idn: str | None = None,
                  h2_abs: float = 0.0, track_scale: bool = False,
-                 reject_source: bool = False):
+                 reject_source: bool = False,
+                 capture_on_single: bool = False):
         self.host, self.port = host, port
         self.points, self.srate = int(points), float(srate)
         self.f0, self.ampl, self.vdiv = f0, ampl, vdiv
@@ -45,6 +46,12 @@ class MockScope:
         # Answer :SOURce commands with an error, like an instrument
         # without the generator option.
         self.reject_source = reject_source
+        # Like a deep-memory capture that a short RUN/STOP does not
+        # renew: the record only follows the generator after :SINGle,
+        # and the trigger status says WAIT once before STOP.
+        self.capture_on_single = capture_on_single
+        self._armed = 0
+        self._captured = ampl            # the amplitude in the record
         self.errors: list[str] = []
         self.gen = {"func": "SIN", "freq": f0, "vpp": 2 * ampl,
                     "offset": 0.0, "output": 0}
@@ -87,8 +94,9 @@ class MockScope:
         if self._codes is None:
             n = self.points
             t = np.arange(n) / self.srate
-            a3 = self.ampl * 10 ** (self.thd_h3_dbc / 20.0)
-            v = self.ampl * np.sin(2 * np.pi * self.f0 * t)
+            amp = self._captured if self.capture_on_single else self.ampl
+            a3 = amp * 10 ** (self.thd_h3_dbc / 20.0)
+            v = amp * np.sin(2 * np.pi * self.f0 * t)
             v += a3 * np.sin(2 * np.pi * 3 * self.f0 * t + 0.4)
             if self.h2_abs:
                 v += self.h2_abs * np.sin(2 * np.pi * 2 * self.f0 * t + 1.0)
@@ -229,9 +237,18 @@ class MockScope:
             return True
         if up.startswith(("*RST",)):
             return True
-        if up.startswith((":RUN", ":STOP", ":SING")):
+        if up.startswith(":SING"):
+            if self.capture_on_single:
+                self._captured = self.ampl
+                self._codes = None
+                self._armed = 1
+            return True
+        if up.startswith((":RUN", ":STOP")):
             return True
         if up.startswith(":TRIG:STAT") or up.startswith(":TRIGGER:STATUS"):
+            if self._armed:
+                self._armed -= 1
+                return reply("WAIT")
             return reply("STOP")
 
         # --- configuration writes --------------------------------------
@@ -386,7 +403,8 @@ class MockScope:
                 return True
         # what the channel sees follows the generator
         self.f0, self.ampl = float(g["freq"]), float(g["vpp"]) / 2.0
-        self._codes = None
+        if not self.capture_on_single:
+            self._codes = None
         return True
 
     # -- data block + faults -------------------------------------------

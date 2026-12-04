@@ -1198,9 +1198,10 @@ function showSweep(d){SW.data=d;
     '<td class="mono'+(h.measured?'':' nm')+'">'+f2(h.dbc,1)+
     (h.measured?'':'*')+'</td><td class="mono'+(h.measured?'':' nm')+'">'+
     f2(h.vrms*1e6,1)+'</td>';
-  $('swtbl').tBodies[0].innerHTML=d.points.map(p=>
-    '<tr'+(p.clipped?' class="clip"':'')+'><td class="mono">'+
-    (p.clipped?'! ':'')+eng(p.set_vrms,'V',3)+'</td>'+
+  const sus=new Set(d.suspect||[]);
+  $('swtbl').tBodies[0].innerHTML=d.points.map((p,j)=>
+    '<tr'+(p.clipped||sus.has(j)?' class="clip"':'')+'><td class="mono">'+
+    (p.clipped?'! ':sus.has(j)?'? ':'')+eng(p.set_vrms,'V',3)+'</td>'+
     '<td class="mono">'+eng(p.v1_rms,'V',4)+'</td>'+
     '<td class="mono">'+(p.vdiv!=null?eng(p.vdiv,'V',3):'-')+'</td>'+
     '<td class="mono">'+f2(p.thd_f_pct,4)+'</td>'+

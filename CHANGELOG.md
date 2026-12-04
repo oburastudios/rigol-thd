@@ -2,6 +2,27 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.2]
+
+### Fixed
+- **A measurement could read the previous record.** Without averaging,
+  the automatic set-up ended with RUN, a short sleep (0.3 s at 1 kHz) and
+  STOP; at a deep memory the scope may not have finished a new frame in
+  that time, and the RAW read returned the one before. The vertical
+  autoscale used to hide it by keeping the scope running for a couple of
+  seconds; the level sweep with the scale held (2.4.0) exposed it. Seen on
+  the real instrument: the first level read the top level's record, the
+  next five one and the same record. The set-up now takes a `:SINGle`
+  capture and waits for it to finish (a STOP counts only once the scope
+  was seen armed, or after the record's own length).
+- **The level sweep checks every point against the level set.** A point
+  that repeats the previous one to the last digit while the level moved
+  is measured once more; one that still does, or whose fundamental is
+  off the ratio the other levels keep by more than 25 %, is marked `?`,
+  named in a note and left out of the verdicts. A divider or a device
+  between generator and input changes that ratio for all levels alike,
+  so it is not flagged.
+
 ## [2.4.1]
 
 ### Fixed

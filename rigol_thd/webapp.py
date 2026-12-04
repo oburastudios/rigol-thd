@@ -301,7 +301,8 @@ class AppState:
         self.worker.start()
 
     def _run_sweep(self, cfg, levels, freq, source, settle, scale="fixed"):
-        from .sweep import notes, run_level_sweep, summarize, verdict_text
+        from .sweep import (notes, run_level_sweep, summarize, suspect,
+                            verdict_text)
         sc = self.scope
         try:
             p = self._plan(cfg)
@@ -347,6 +348,7 @@ class AppState:
                     sw["verdicts"] = [verdict_text(row)
                                       for row in sw["summary"]]
                     sw["notes"] = notes(scale, sw["points"])
+                    sw["suspect"] = sorted(suspect(sw["points"]))
                     self.sweep_seq += 1
                     self.status = t("srv.sweep_step", i=i + 1, n=n,
                                     level=f"{pt['set_vrms']:.4g}")

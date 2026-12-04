@@ -157,12 +157,13 @@ def summarize(points: list[dict],
     otherwise the verdict is "unknown" and says why.
     """
     out = []
+    bad = suspect(points)
     for k in orders:
         key = str(k)
         pts = [(p["v1_rms"], p["harmonics"][key]["vrms"],
                 p["harmonics"][key]["dbc"])
-               for p in points
-               if not p.get("clipped")
+               for j, p in enumerate(points)
+               if not p.get("clipped") and j not in bad
                and key in p.get("harmonics", {})
                and p["harmonics"][key]["measured"]
                and p["v1_rms"] > 0 and p["harmonics"][key]["vrms"] > 0]
@@ -197,6 +198,41 @@ def verdict_text(row: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+def _stale(prev: dict, level: float, v1: float) -> bool:
+    """Has the level changed by 10 % or more while V1 stayed within 1 %?"""
+    if prev["set_vrms"] <= 0 or prev["v1_rms"] <= 0:
+        return False
+    moved = abs(level / prev["set_vrms"] - 1.0) >= 0.10
+    return moved and abs(v1 / prev["v1_rms"] - 1.0) < 0.01
+
+
+def suspect(points: list[dict]) -> set[int]:
+    """Points whose fundamental does not match the level that was set.
+
+    Whatever lies between the generator and the input (a divider, the
+    device under test), V1 / set level is the same at every level; a point
+    far off it (25 %) was measured on another level's record, or the
+    generator did not follow.  Needs three unclipped points.
+    """
+    # the same record twice (same V1 and THD to the last digit): the
+    # first of them is the level it was taken at, the rest are not
+    out = set()
+    for j in range(1, len(points)):
+        a, b = points[j - 1], points[j]
+        if (a.get("set_vrms") != b.get("set_vrms")
+                and a.get("v1_rms") == b.get("v1_rms")
+                and a.get("thd_f_pct") == b.get("thd_f_pct")):
+            out.add(j)
+    good = [(i, p["v1_rms"] / p["set_vrms"]) for i, p in enumerate(points)
+            if i not in out and not p.get("clipped")
+            and p.get("set_vrms", 0) > 0 and p.get("v1_rms", 0) > 0]
+    if len(good) >= 3:
+        gains = sorted(g for _, g in good)
+        med = gains[len(gains) // 2]
+        out |= {i for i, g in good if abs(g / med - 1.0) > 0.25}
+    return out
+
+
 def run_level_sweep(sc, levels: list[float],
                     measure: Callable[[float], tuple],
                     *, source: int = 1, freq: float = 1000.0,
@@ -246,6 +282,11 @@ def run_level_sweep(sc, levels: list[float],
             if not wait():
                 break
             r, v, meta = measure(freq)
+            # The level moved but the fundamental did not: an old record
+            # was read.  Once more, after another settle.
+            prev = points[-1] if points else None
+            if (prev and _stale(prev, level, r.v1_rms) and wait()):
+                r, v, meta = measure(freq)
             pt = point_from_result(r, level, back)
             pt["i"] = i
             vdiv = meta.get("ch_scale_v_div") if isinstance(meta, dict) else None
@@ -295,6 +336,11 @@ SCALES = ("fixed", "follow")
 def notes(scale: str, points: list[dict] | None = None) -> list[str]:
     """What the reader has to know to read the verdicts right."""
     out = [t("sweep.follow_note")] if scale == "follow" else []
+    bad = suspect(points or [])
+    if bad:
+        out.append(t("sweep.suspect_note", n=len(bad),
+                     levels=", ".join(f"{points[i]['set_vrms']:.4g}"
+                                      for i in sorted(bad))))
     clipped = [p for p in points or [] if p.get("clipped")]
     if clipped:
         out.append(t("sweep.clipped_note", n=len(clipped),
@@ -308,7 +354,8 @@ def format_sweep_text(points: list[dict], summary: list[dict],
     """The table and the verdicts, for the terminal."""
     lines = [t("sweep.title"), "=" * 78,
              "  " + t("sweep.table_head")]
-    for p in points:
+    bad = suspect(points)
+    for j, p in enumerate(points):
         h2 = p["harmonics"].get("2", {})
         h3 = p["harmonics"].get("3", {})
 
@@ -318,7 +365,7 @@ def format_sweep_text(points: list[dict], summary: list[dict],
             mark = "" if h["measured"] else "*"
             return f"{h['dbc']:8.1f} {h['vrms'] * 1e6:8.1f}{mark:1s}"
 
-        lines.append(f"{'!' if p.get('clipped') else ' ':>2s}"
+        lines.append(f"{'!' if p.get('clipped') else '?' if j in bad else ' ':>2s}"
                      f"{p['set_vrms']:8.4g} {p['v1_rms']:9.4f} "
                      f"{p['thd_f_pct']:9.4f} {p['thdn_f_pct']:9.4f} "
                      f"{cell(h2)} {cell(h3)}")
