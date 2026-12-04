@@ -159,6 +159,8 @@ class AppState:
         # level sweep: the last one run, kept until the next one starts
         self.sweep: dict | None = None
         self.sweep_seq = -1
+        self.fresp: dict | None = None          # the frequency response
+        self.fresp_seq = -1
         # what the server is busy with, for the interface's progress
         # dialog: measure | watch | sweep | file, and a counter that tells
         # one run from the next
@@ -380,6 +382,136 @@ class AppState:
                 self.sweep_seq += 1
             self._set(busy=False, continuous=False, task=None,
                       progress=(0, 0))
+
+    def start_fresp(self, body: dict):
+        """Start a frequency response; ``body`` is cfg plus a ``fresp``
+        object {start, stop, points, level, source, out, inp, atten,
+        settle}."""
+        from . import freqresp as fr
+        from .sweep import has_generator
+        q = body.get("fresp") or {}
+        freqs = fr.freq_steps(_num(q.get("start"), 20.0),
+                              _num(q.get("stop"), 20000.0),
+                              int(_num(q.get("points"), 31) or 31))
+        level = fr.check_level(_num(q.get("level"), 0.1))
+        source = int(_num(q.get("source"), 1) or 1)
+        source = source if source in (1, 2) else 1
+        out = int(_num(q.get("out"), 1) or 1)
+        inp = int(_num(q.get("inp"), 0) or 0) or None
+        if out not in (1, 2, 3, 4) or inp not in (None, 1, 2, 3, 4):
+            raise fr.FreqRespError(t("err.fr_same_ch"))
+        if inp == out:
+            raise fr.FreqRespError(t("err.fr_same_ch"))
+        atten = _num(q.get("atten"), 1.0)
+        if not (atten and atten >= 1.0):
+            raise fr.FreqRespError(t("err.fr_atten"))
+        settle = max(0.0, min(_num(q.get("settle"), 0.3), 30.0))
+        cfg = {k: v for k, v in body.items() if k != "fresp"}
+        with self.lock:
+            if self.scope is None:
+                raise RuntimeError(t("err.connect_first"))
+            if self.busy:
+                raise RuntimeError(t("err.already_measuring"))
+            if not has_generator(self.scope):
+                raise fr.FreqRespError(t("err.sweep_no_generator"))
+            self.busy = True
+            self.continuous = False
+            self.task = "fresp"
+            self.task_id += 1
+            self.error = ""
+            self.done = 0
+            self.status = t("srv.fr_start")
+            self.fresp = {"active": True, "level_vrms": level,
+                          "source": source, "output": out, "input": inp,
+                          "atten": atten, "freqs": freqs, "i": 0,
+                          "n": len(freqs), "points": [], "summary": {},
+                          "summary_text": [],
+                          "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                          "error": ""}
+            self.fresp_seq += 1
+        self.settings.remember_measure(cfg)
+        self.stop_flag.clear()
+        self.worker = threading.Thread(
+            target=self._run_fresp,
+            args=(cfg, freqs, level, source, out, inp, atten, settle),
+            daemon=True)
+        self.worker.start()
+
+    def _run_fresp(self, cfg, freqs, level, source, out, inp, atten, settle):
+        from . import freqresp as fr
+        sc = self.scope
+        try:
+            p = self._plan(cfg)
+            if p["timeout"]:
+                try:
+                    sc.io.set_timeout(float(p["timeout"]))
+                except Exception:
+                    pass
+            extra = (inp,) if inp else ()
+            if p["probe"] is not None:
+                for c in (out, *extra):
+                    sc.configure_channel(c, probe=p["probe"])
+            read = dict(mode=p["mode"], fmt=p["fmt"], max_points=p["cap"],
+                        retries=p["retries"])
+
+            def measure(f):
+                self._set(status=t("srv.auto_setup"))
+                sc.auto_setup(
+                    out, f0=f, cycles=fr.CYCLES, max_harmonic=fr.HARMONICS,
+                    oversample=p["oversample"], acq=p["acq"],
+                    averages=p["avg"] if p["acq"].startswith("AVER")
+                    else None,
+                    coupling=p["coupling"], bwlimit=p["bwlimit"],
+                    max_mem=p["max_mem"], extra=extra)
+                self._set(status=t("srv.reading"))
+                o = sc.read_waveform(out, **read)
+                r = sc.read_waveform(inp, **read) if inp else None
+                self._set(status=t("srv.analyzing"), progress=(0, 0))
+                row, res = fr.point_from(o, r, f, level=level, atten=atten)
+                return row, res, o[1], o[2]
+
+            def on_step(i, n, row, r, v, meta):
+                with self.lock:
+                    self.done = i + 1
+                    q = self.fresp
+                    q["points"].append(row)
+                    q["i"] = i + 1
+                    q["summary"] = fr.summarize(q["points"])
+                    q["summary_text"] = fr.summary_lines(q["summary"])
+                    self.fresp_seq += 1
+                    self.status = t("srv.fr_step", i=i + 1, n=n,
+                                    f=fr.fmt_hz(row["freq_hz"]))
+
+            fr.run_freq_sweep(sc, freqs, measure, source=source, level=level,
+                              settle=settle,
+                              should_stop=self.stop_flag.is_set,
+                              on_step=on_step)
+            with self.lock:
+                n_done = len(self.fresp["points"])
+                self.status = (t("srv.fr_stopped", i=n_done, n=len(freqs))
+                               if n_done < len(freqs)
+                               else t("srv.fr_done", n=n_done))
+        except Exception as exc:
+            if not isinstance(exc, (ScopeError, ValueError)):
+                traceback.print_exc()
+            with self.lock:
+                self.error = str(exc)
+                self.status = t("srv.error")
+                if self.fresp is not None:
+                    self.fresp["error"] = str(exc)
+        finally:
+            with self.lock:
+                if self.fresp is not None:
+                    self.fresp["active"] = False
+                self.fresp_seq += 1
+            self._set(busy=False, continuous=False, task=None,
+                      progress=(0, 0))
+
+    def fresp_payload(self) -> dict | None:
+        with self.lock:
+            if self.fresp is None:
+                return None
+            return json.loads(json.dumps(self.fresp))      # a copy
 
     def sweep_payload(self) -> dict | None:
         with self.lock:
@@ -710,6 +842,10 @@ class AppState:
                            "i": self.sweep["i"], "n": self.sweep["n"],
                            "seq": self.sweep_seq}
                           if self.sweep else None),
+                "fresp": ({"active": self.fresp["active"],
+                           "i": self.fresp["i"], "n": self.fresp["n"],
+                           "seq": self.fresp_seq}
+                          if self.fresp else None),
                 "can_sweep": bool(self.scope is not None
                                   and _has_generator(self.scope)),
                 "language": current_language(),
@@ -795,6 +931,11 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/benchmark":
                 from .tuning import benchmark
                 self._json(benchmark(250_000))
+            elif p == "/api/fresp":
+                pay = st.fresp_payload()
+                if pay is None:
+                    return self._err(t("err.no_fresp"), 404)
+                self._json(pay)
             elif p == "/api/sweep":
                 pay = st.sweep_payload()
                 if pay is None:
@@ -833,6 +974,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(st.state())
             elif p == "/api/sweep":
                 st.start_sweep(body)
+                self._json(st.state())
+            elif p == "/api/fresp":
+                st.start_fresp(body)
                 self._json(st.state())
             elif p == "/api/restart":
                 if not ALLOW_RESTART:
@@ -914,6 +1058,8 @@ class Handler(BaseHTTPRequestHandler):
         st = self.state
         if kind in ("sweep", "sweep.csv", "sweep_json"):
             return self._download_sweep(kind)
+        if kind in ("fresp", "fresp_json", "fresp_png"):
+            return self._download_fresp(kind)
         with st.lock:
             last = st.last
         if last is None:
@@ -981,6 +1127,34 @@ class Handler(BaseHTTPRequestHandler):
             with open(path, "rb") as fh:
                 data = fh.read()
         self._send(200, data, "text/csv; charset=utf-8", f"sweep_{stamp}.csv")
+
+    def _download_fresp(self, kind: str):
+        from . import freqresp as fr
+        pay = self.state.fresp_payload()
+        if pay is None or not pay["points"]:
+            return self._err(t("err.no_fresp"), 404)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        if kind == "fresp_json":
+            return self._send(200, json.dumps(pay, indent=1,
+                                              ensure_ascii=False)
+                              .encode("utf-8"),
+                              "application/json", f"fresp_{stamp}.json")
+        with tempfile.TemporaryDirectory() as d:
+            if kind == "fresp_png":
+                path = os.path.join(d, "fresp.png")
+                try:
+                    from .plotting import plot_fresp
+                    plot_fresp(pay["points"], pay["summary"], path)
+                except (ImportError, RuntimeError) as exc:
+                    return self._err(exc, 503)
+                with open(path, "rb") as fh:
+                    return self._send(200, fh.read(), "image/png",
+                                      f"fresp_{stamp}.png")
+            path = os.path.join(d, "fresp.csv")
+            fr.write_csv(path, pay["points"])
+            with open(path, "rb") as fh:
+                data = fh.read()
+        self._send(200, data, "text/csv; charset=utf-8", f"fresp_{stamp}.csv")
 
 
 # --------------------------------------------------------------------------

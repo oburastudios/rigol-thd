@@ -300,8 +300,11 @@ td.nm{color:var(--faint)}
 #swtbl th .u{text-transform:none}
 #swtbl tr.clip td{color:var(--bad)}
 canvas{display:block;width:100%;touch-action:none}
-#csp{height:330px} #cwv{height:210px} #csw{height:300px}
-@media(max-width:620px){#csp{height:250px} #cwv{height:165px} #csw{height:230px}}
+#frtbl th:not(:first-child),#frtbl td:not(:first-child){text-align:right}
+#frtbl tr.clip td{color:var(--bad)}
+#csp{height:330px} #cwv{height:210px} #csw{height:300px} #cfr{height:320px}
+@media(max-width:620px){#csp{height:250px} #cwv{height:165px} #csw{height:230px}
+ #cfr{height:240px}}
 #tip{position:absolute;pointer-events:none;display:none;
  background:var(--raise);border:1px solid var(--line);border-radius:var(--r-sm);
  padding:7px 10px;font-size:.76rem;line-height:1.45;box-shadow:var(--shadow);
@@ -611,6 +614,64 @@ td:last-child{color:var(--mut);font-size:.78rem}
   </div>
 </section>
 
+<section class="card" id="frcard">
+  <div class="card-head"><h2>{{web.fr}}</h2>
+    <span class="sub">{{web.fr_sub}}</span>
+    <div class="legend" id="frleg" style="display:none">
+      <span><i class="mk k1"></i>{{web.fr_gain}}</span>
+      <span id="frlegph"><i class="mk k2"></i>{{web.fr_phase}}</span>
+    </div></div>
+  <div class="card-body">
+  <div class="ctl">
+    <label title="{{web.sweep_source_tip}}">{{web.sweep_source}}
+      <select id="frsrc"><option value="1">1</option><option value="2">2</option>
+      </select></label>
+    <label title="{{web.fr_out_tip}}">{{web.fr_out}}
+      <select id="frout"><option value="1">CH1</option><option value="2">CH2</option>
+      <option value="3">CH3</option><option value="4">CH4</option></select></label>
+    <label title="{{web.fr_in_tip}}">{{web.fr_in}}
+      <select id="frin"><option value="0">{{web.fr_none}}</option>
+      <option value="1">CH1</option><option value="2" selected>CH2</option>
+      <option value="3">CH3</option><option value="4">CH4</option></select></label>
+    <label title="{{web.fr_level_tip}}">{{web.fr_level}}
+      <input id="frlvl" class="mono" value="0.1"></label>
+    <label>{{web.fr_from}}<input id="fra" class="mono" value="20"></label>
+    <label>{{web.fr_to}}<input id="frb" class="mono" value="20000"></label>
+    <label>{{web.fr_points}}<input id="frn" type="number" value="31" min="2"
+      max="200"></label>
+    <label title="{{web.fr_atten_tip}}">{{web.fr_atten}}
+      <input id="fratt" class="mono" value="1"></label>
+    <label title="{{web.fr_settle_tip}}">{{web.sweep_settle}}
+      <input id="frs" type="number" value="0.3" min="0" max="30" step="0.1">
+      </label>
+  </div>
+  <div class="actions">
+    <button id="bfr" class="btn primary" disabled>{{web.fr_run}}</button>
+    <span class="grow"></span>
+    <span class="stat" id="frstat"></span>
+  </div>
+  <div class="small" id="frnote" style="margin:4px 2px 0">{{web.fr_note}}</div>
+  <div id="frres" style="display:none;margin-top:14px">
+    <div class="cv"><canvas id="cfr" height="320"></canvas></div>
+    <ul class="swverd" id="frsum"></ul>
+    <details id="frtblbox"><summary class="small" id="frtblsum"></summary>
+    <div class="tablewrap">
+    <table id="frtbl"><thead><tr><th>{{web.fr_freq}}</th>
+      <th>{{web.fr_vin}} <span class="u">rms</span></th>
+      <th>{{web.fr_vout}} <span class="u">rms</span></th>
+      <th>{{web.fr_gain}} <span class="u">dB</span></th>
+      <th>{{web.fr_phase}} <span class="u">&deg;</span></th>
+      <th>THD %</th></tr></thead><tbody></tbody></table>
+    </div></details>
+    <div class="small" style="margin:8px 2px">{{web.fr_clip_note}}</div>
+    <div class="dl">
+      <a href="/api/download/fresp">{{web.dl_fr_csv}}</a>
+      <a href="/api/download/fresp_json">{{web.dl_fr_json}}</a>
+    </div>
+  </div>
+  </div>
+</section>
+
 <section class="card">
   <div class="card-head"><h2>{{web.download}}</h2></div>
   <div class="card-body">
@@ -851,7 +912,7 @@ function drawWave(){
   d.v.forEach((v,i)=>{i?g.lineTo(X(i),Y(v)):g.moveTo(X(i),Y(v));});
   g.stroke();g.restore();}
 
-function redraw(){drawSpectrum();drawWave();drawSweep();}
+function redraw(){drawSpectrum();drawWave();drawSweep();drawFresp();}
 addEventListener('resize',()=>{clearTimeout(window._rt);
   window._rt=setTimeout(redraw,120);});
 
@@ -948,7 +1009,7 @@ addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('busy').hidden&&
   $('busyh').style.display!=='none')$('busyh').click();});
 // Open, update or close the dialog for the job /api/state reports.
 const TASK_TITLE={measure:'web.busy_measure',sweep:'web.busy_sweep',
-  file:'web.busy_file'};
+  file:'web.busy_file',fresp:'web.busy_fresp'};
 function mbFromState(st){
   if(MB.src==='client')return;       // a request of the page's own has it
   const job=(st.busy&&TASK_TITLE[st.task])?st.task:null;
@@ -961,6 +1022,10 @@ function mbFromState(st){
   if(job==='sweep'&&st.sweep&&st.sweep.n){
     mbBar((st.sweep.i+(rd||0))/st.sweep.n);
     mbText(fmt('web.sweep_progress',{i:st.sweep.i,n:st.sweep.n})+
+      '  ·  '+st.status);}
+  else if(job==='fresp'&&st.fresp&&st.fresp.n){
+    mbBar((st.fresp.i+(rd||0))/st.fresp.n);
+    mbText(fmt('web.fr_progress',{i:st.fresp.i,n:st.fresp.n})+
       '  ·  '+st.status);}
   else{mbBar(rd);mbText(st.status);}}
 
@@ -1259,6 +1324,103 @@ function drawSweep(){
     [p.v1_rms,p.harmonics[k].dbc,p.harmonics[k].measured]),cssv(c)));
   g.restore();}
 
+// ---- frequency response -----------------------------------------------
+const FR={seq:-1,data:null};
+$('bfr').onclick=()=>{const n=id=>parseFloat($(id).value);
+  api('/api/fresp',Object.assign(cfg(),{continuous:false,fresp:{
+    source:+$('frsrc').value,out:+$('frout').value,inp:+$('frin').value,
+    level:n('frlvl'),start:n('fra'),stop:n('frb'),
+    points:parseInt($('frn').value,10),atten:n('fratt'),settle:n('frs')}}))
+  .then(poll).catch(fail);};
+
+const hz=f=>eng(f,'Hz',4);
+function showFresp(d){FR.data=d;
+  const has=!!(d&&d.points&&d.points.length);
+  $('frres').style.display=has?'':'none';
+  $('frleg').style.display=has?'':'none';
+  if(!has)return;
+  $('frlegph').style.display=d.input?'':'none';
+  $('frtbl').tBodies[0].innerHTML=d.points.map(p=>
+    '<tr'+(p.clipped?' class="clip"':'')+'><td class="mono">'+
+    (p.clipped?'! ':'')+hz(p.freq_hz)+'</td>'+
+    '<td class="mono">'+eng(p.vin_rms,'V',4)+'</td>'+
+    '<td class="mono">'+eng(p.vout_rms,'V',4)+'</td>'+
+    '<td class="mono">'+(p.gain_db>=0?'+':'')+f2(p.gain_db,2)+'</td>'+
+    '<td class="mono">'+(p.phase_deg==null?'-':
+      f2(Math.abs(p.phase_deg)<0.05?0:p.phase_deg,1))+'</td>'+
+    '<td class="mono">'+f2(p.thd_f_pct,4)+'</td></tr>').join('');
+  $('frtblsum').textContent=fmt('web.fr_table',{n:d.points.length});
+  $('frsum').innerHTML=(d.error?'<li class="fixed"><b>'+esc(d.error)+
+    '</b></li>':'')+(d.summary_text||[]).map(s=>
+    '<li class="tracks">'+esc(s)+'</li>').join('');
+  drawFresp();}
+
+function drawFresp(){
+  const cv=$('cfr'),d=FR.data;
+  if(!cv||!d||!d.points||!d.points.length||$('frres').style.display==='none')
+    return;
+  const P=d.points.filter(p=>isFinite(p.gain_db)&&p.freq_hz>0)
+    .sort((a,b)=>a.freq_hz-b.freq_hz);
+  if(!P.length)return;
+  const {g,w,h}=prep(cv);
+  const ph=P.some(p=>p.phase_deg!=null);
+  const M={l:54,r:ph?46:14,t:14,b:38},x0=M.l,x1=w-M.r,y0=M.t,y1=h-M.b;
+  let fa=P[0].freq_hz,fb=P[P.length-1].freq_hz;
+  if(fb<fa*1.5){fa/=1.5;fb*=1.5;}
+  const la=Math.log10(fa),lb=Math.log10(fb);
+  const s=d.summary||{},ref=s.ref_gain_db;
+  const ys=P.map(p=>p.gain_db);
+  if(ref!=null)ys.push(ref-3);
+  let lo=Math.min(...ys),hi=Math.max(...ys);
+  // at least 6 dB tall, so a flat response does not fill the plot with noise
+  const mid=(lo+hi)/2; if(hi-lo<6){lo=mid-3;hi=mid+3;}
+  const pad=(hi-lo)*0.08; lo-=pad; hi+=pad;
+  const X=f=>x0+(Math.log10(f)-la)/(lb-la)*(x1-x0);
+  const Y=v=>y1-(v-lo)/(hi-lo)*(y1-y0);
+  const YP=v=>y1-(v+180)/360*(y1-y0);
+  // 1-2-5 labels where a decade has the room, decades only where not
+  const dec=(x1-x0)/Math.max(lb-la,1e-9),ms=dec>=170?[1,2,5]:dec>=90?[1,3]:[1];
+  const xt=[];
+  for(let e=Math.floor(la);e<=Math.ceil(lb);e++)ms.forEach(m=>{
+    const v=m*Math.pow(10,e),l=Math.log10(v);
+    if(l>=la-1e-9&&l<=lb+1e-9)xt.push({p:X(v),s:hz(v).replace(' ','')});});
+  const yt=niceTicks(lo,hi,6).map(v=>({p:Y(v),
+    s:(Math.abs(v)<1e-9?0:+v.toFixed(2)).toString()}));
+  axes(g,w,h,M,xt,yt,tr('web.fr_xlab'),tr('web.fr_ylab'));
+  if(ph){g.fillStyle=cssv('--s2');g.font=FONT;g.textAlign='left';
+    g.textBaseline='middle';
+    [-180,-90,0,90,180].forEach(v=>g.fillText(v+'°',x1+6,YP(v)));}
+  g.save();g.beginPath();g.rect(x0,y0,x1-x0,y1-y0);g.clip();
+  const mu=cssv('--mut');
+  if(ref!=null){g.strokeStyle=mu;g.lineWidth=1;g.setLineDash([4,3]);
+    g.beginPath();g.moveTo(x0,Y(ref-3));g.lineTo(x1,Y(ref-3));g.stroke();
+    [['f_low_hz','low_reached'],['f_high_hz','high_reached']].forEach(([k,r])=>{
+      if(!s[r]||!s[k])return;const x=X(s[k]);
+      g.beginPath();g.moveTo(x,y0);g.lineTo(x,y1);g.stroke();
+      // at the foot of the marker: the curve passes through the crossing
+      g.setLineDash([]);g.fillStyle=cssv('--fg')||mu;g.font=FONT;
+      g.textAlign=x>(x0+x1)/2?'right':'left';g.textBaseline='bottom';
+      g.fillText('-3 dB '+hz(s[k]),x+(x>(x0+x1)/2?-5:5),y1-5);
+      g.setLineDash([4,3]);});
+    g.setLineDash([]);}
+  if(ph){const Q=P.filter(p=>p.phase_deg!=null);
+    g.strokeStyle=cssv('--s2');g.lineWidth=1.4;g.setLineDash([5,3]);
+    g.beginPath();Q.forEach((p,i)=>{const x=X(p.freq_hz),y=YP(p.phase_deg);
+      // a jump across +-180 is not drawn as a line through the plot
+      if(i&&Math.abs(p.phase_deg-Q[i-1].phase_deg)>180)g.moveTo(x,y);
+      else i?g.lineTo(x,y):g.moveTo(x,y);});
+    g.stroke();g.setLineDash([]);}
+  const s1=cssv('--s1');
+  g.strokeStyle=s1;g.lineWidth=2;g.beginPath();
+  P.forEach((p,i)=>{i?g.lineTo(X(p.freq_hz),Y(p.gain_db))
+    :g.moveTo(X(p.freq_hz),Y(p.gain_db));});
+  g.stroke();
+  P.forEach(p=>{g.beginPath();g.arc(X(p.freq_hz),Y(p.gain_db),3.4,0,2*Math.PI);
+    if(!p.clipped){g.fillStyle=s1;g.fill();}
+    else{g.fillStyle=cssv('--surface');g.fill();g.lineWidth=1.5;
+      g.strokeStyle=s1;g.stroke();}});
+  g.restore();}
+
 async function poll(){
   if(restarting)return;              // the restart runs its own polling
   let st; try{st=await api('/api/state');}
@@ -1304,6 +1466,14 @@ async function poll(){
     fmt('web.sweep_progress',{i:sw.i,n:sw.n}):'';
   if(sw&&sw.seq!==SW.seq){SW.seq=sw.seq;
     try{showSweep(await api('/api/sweep'));}catch(e){}}
+  $('bfr').disabled=!st.connected||st.busy||!st.can_sweep;
+  $('frnote').textContent=(st.connected&&!st.can_sweep)?
+    tr('web.sweep_no_gen'):tr('web.fr_note');
+  const fq=st.fresp;
+  $('frstat').textContent=fq&&fq.active?
+    fmt('web.fr_progress',{i:fq.i,n:fq.n}):'';
+  if(fq&&fq.seq!==FR.seq){FR.seq=fq.seq;
+    try{showFresp(await api('/api/fresp'));}catch(e){}}
   if(st.busy&&st.progress&&st.progress[1]>1){$('pg').style.display='';
     $('pg').max=st.progress[1];$('pg').value=st.progress[0];}
   else $('pg').style.display='none';

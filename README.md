@@ -61,6 +61,9 @@ With an oscilloscope on the bench the only difference is the address:
   differences (where settings live, fonts, keepalive timings, restarting)
   gathered in a single module. Windows gets a double-click launcher and a
   scheduled task in place of the systemd unit.
+- **Frequency response** — the built-in generator steps through a range,
+  two channels read the device's input and output: gain and phase against
+  frequency, the -3 dB corners, as a chart, a table and files.
 - **Four ways to use it** — command line, desktop window, web interface and a
   Python API. The analysis core asks for `numpy` and nothing else.
 
@@ -81,6 +84,7 @@ With an oscilloscope on the bench the only difference is the address:
 - [Command line](#command-line)
 - [Python API](#python-api)
 - [Level sweep: where a harmonic comes from](#level-sweep-where-a-harmonic-comes-from)
+- [Frequency response: gain against frequency](#frequency-response-gain-against-frequency)
 - [How low you can go with an MSO5104](#how-low-you-can-go-with-an-mso5104)
 - [The two analysis methods](#the-two-analysis-methods)
 - [What the metrics mean](#what-the-metrics-mean)
@@ -918,6 +922,7 @@ come out with real text rather than the Courier fallback.
 | output | `--out`, `--format`, `--dark`, `--quiet`, `--json-stdout`, `--lang`, `--list-languages` | report files and language |
 | continuous | `--watch`, `--count`, `--trend` | repeated measurement and the trend log (a dropout does not stop it) |
 | level sweep | `--sweep-level START:STOP:STEPS`, `--gen-freq`, `--gen-source`, `--sweep-settle`, `--sweep-scale fixed\|follow` | step the built-in generator and tell where each harmonic comes from |
+| frequency response | `--fresp START:STOP:POINTS`, `--fresp-level VRMS`, `--fresp-in CH`, `--fresp-atten X` (with `--ch`, `--gen-source`, `--sweep-settle`) | gain and phase against frequency, the -3 dB corners |
 | appliance mode | `--web [PORT]`, `--bind`, `--connect`, `--profile`, `--state-file`, `--no-restart`, `--benchmark` | Pi/web interface, hardware profile, settings file, restart button, speed test |
 
 `--format` takes: `txt, csv, json, pdf, png, html, wave, spectrum` (comma
@@ -1011,7 +1016,8 @@ CH1, the floor of the measurement itself is about -55 to -65 dBc per
 harmonic (THD about 0.2 %) at 0.4-1 Vrms on 0.5 V/div: H3-H5 hold their
 absolute level (150-600 uV) whatever the level. Averaging (AVER 64) lowers
 the noise but not these spurs, and is three times slower; keep HRES.
-Distortion below that needs a notch in front of the input.
+Distortion below that is out of an 8-bit oscilloscope's reach (see *How
+low you can go*).
 The chart shows H2, H3 and THD+N in dBc against the measured fundamental;
 below it are one sentence per harmonic, the table, and CSV/JSON downloads.
 *Stop* ends the sweep after the current level.
@@ -1045,21 +1051,91 @@ amplitude in volts peak that does not.)
 
 ---
 
+## Frequency response: gain against frequency
+
+The built-in generator steps through a frequency range at a fixed level;
+at each frequency the oscilloscope reads the device's output and, on a
+second channel, its input, both from one capture. A sine of that
+frequency is fitted to each channel: the ratio is the **gain** (dB), the
+difference the **phase**. The result is a chart with the -3 dB corners
+marked, a summary, a table, and CSV/JSON (and PNG) files.
+
+```
+generator ──┬──► amplifier ──► load ──► divider 1/N ──► CH1  (output)
+            │
+            └────────────────────────────────────────► CH2  (input)
+```
+
+- **The input channel** is recommended. The oscilloscope's own errors
+  (its AC coupling at the low end, its bandwidth at the top) and the
+  generator's level are the same on both channels and cancel; the phase is
+  measured. Without one, the input is taken as the level the generator was
+  set to, and the phase is not known.
+- **The output divider** brings a power amplifier's output into the
+  oscilloscope's range; its ratio (10 for 9k + 1k) is given as the
+  *output attenuator* and multiplied back. Use 0.1 % resistors: their
+  accuracy is the gain's.
+- **A power amplifier needs a load** (8 Ω power resistor); measure each
+  channel on its own. With a bridged (BTL) output neither speaker terminal
+  is ground: the oscilloscope's ground clip on one would short the
+  amplifier. Check with an ohmmeter between the black terminal and the
+  input's ground before connecting.
+- **Keep the level low** enough that the output does not clip anywhere in
+  the range: a clipped point reads low, would pass for a roll-off, and is
+  left out of the summary (marked `!`, drawn hollow).
+
+Every frequency gets its own automatic setup: a time base of 20 cycles, a
+sample rate for the first five harmonics, and each channel scaled on its
+own. Acquisition mode, coupling and the probe come from the measurement
+settings. The gain is referred to the point nearest 1 kHz; the -3 dB
+corners are interpolated on the log frequency axis between the points
+around them, so more points give closer corners. A point's THD comes as a
+by-product (in the table), within the oscilloscope's floor (next section).
+
+**In the web interface** the *Frequency response* card takes the
+generator, the output and input channels, the level, the range, the
+number of (logarithmic) points, the output attenuator and a settling time.
+*Stop* ends the sweep after the current point; the generator is put back as
+it was.
+
+**From the command line:**
+
+```bash
+# output on CH1 through a 1/10 divider, input on CH2
+rigol-thd --scope 192.168.1.50 --fresp 20:20000:31 --ch 1 --fresp-in 2 \
+          --fresp-atten 10 --fresp-level 0.1 --out run/amp
+```
+
+writes `run/amp_fresp.csv`, `run/amp_fresp.json` and, with matplotlib,
+`run/amp_fresp.png`. `--gen-source` and `--sweep-settle` apply as for the
+level sweep. Without hardware, the simulation has an amplifier of gain
+`amp`, -3 dB at `amp_fl` (first order) and `amp_fh` (second order) on CH1,
+and the generator on CH2:
+
+```bash
+rigol-thd --sim "sim:amp=2,amp_fl=10,amp_fh=40000" --fresp 10:100000:31 \
+          --fresp-in 2 --fresp-atten 10 --fresp-level 0.5
+```
+
+---
+
 ## How low you can go with an MSO5104
 
 The MSO5104's ADC is **8 bit**. In an ideal 8-bit system SNR ≈ 6.02·8 + 1.76 ≈
 **50 dB**, which puts the full-scale THD+N floor at roughly **0.3 %**. Getting
 below that *requires* the following:
 
-**1. Use HRES (high resolution) mode — the single most important step.**
-`--acq HRES` (the default). High-resolution mode averages samples in hardware
-and gains about one bit per 4× decimation, which gets you an effective
-resolution of 12 bits and up. Read the data as `--fmt WORD` (16 bit), which is
-the default; `BYTE` throws the extra bits away.
+**1. Use HRES (high resolution) mode.** `--acq HRES` (the default).
+High-resolution mode averages samples in hardware and lowers the noise. On
+the MSO5104 used in development (firmware 00.01.03) the extra bits do not
+reach the computer, though: WORD data carries 25 codes a division, the
+same 8-bit steps as BYTE (seen in `y_increment` and `code_min`/`code_max`
+in the JSON output).
 
-**2. Average a repetitive signal.** `--acq AVER --averages 64` pushes noise
-down by √64 = 8× (18 dB). The harmonics are locked to the trigger and are not
-affected; only random noise falls.
+**2. Averaging lowers the noise, not the ADC's spurs.** `--acq AVER
+--averages 64` pushes random noise down by up to 18 dB, but the
+quantisation spurs are locked to the signal and stay. Measured on the
+MSO5104: harmonics no lower, three times slower than HRES.
 
 **3. Fill the screen vertically.** `--auto` puts the signal at about 80 % of
 the screen. Using half the screen costs 6 dB of dynamic range. If it clips,
@@ -1085,11 +1161,13 @@ rather than a 10× probe, with `--coupling AC`. With a 1× probe pass
 **8. The purity of the source.** The THD you measure cannot be better than
 your generator's own. Typical function generators sit between 0.1 % and 1 %.
 
-**The practical limit:** HRES + 64 averages + a 20 MHz bandwidth limit + a
-full screen gets you reliably down to about **0.01 % (−80 dB)** on an MSO5104.
-Below that you need a **notch filter** at f0 to suppress the fundamental and
-measure what is left — in which case measure the filter's attenuation at f0
-and apply it to the result.
+**The practical limit**, measured on an MSO5104 with its own generator
+wired to CH1 (a level sweep, 0.1 to 1 Vrms, scale held at 0.5 V/div): the
+harmonics hold 100 to 600 uV whatever the level, i.e. about **-55 to
+-65 dBc per harmonic and 0.2 % THD** at 0.4 to 1 Vrms. That is enough for
+an amplifier's rated power (THD 1 %), the onset of clipping, a faulty
+channel; the residual distortion of a good hi-fi amplifier (0.01 % and
+below) needs a 24-bit audio analyser.
 
 When these conditions are not met the program says so in the **WARNINGS**
 section at the end of the report: clipping, too little of the screen in use,
@@ -1251,7 +1329,7 @@ For reference, or to adapt for a script of your own:
 :WAVeform:STARt / :WAVeform:STOP   block boundaries (required in RAW mode)
 :WAVeform:DATA?                    IEEE 488.2 definite-length block
 
-level sweep only (the built-in generator):
+level sweep and frequency response (the built-in generator):
 :SOURce<n>:FUNCtion SINusoid       a sine
 :SOURce<n>:FREQuency <Hz>
 :SOURce<n>:VOLTage <Vpp>          amplitude, peak to peak
@@ -1277,6 +1355,7 @@ rigol_thd/
   demo.py        the bundled recordings and DemoScope
   simulate.py    a parametric signal generator (SimScope)
   sweep.py       the level sweep: steps, the loop, slope verdicts, CSV
+  freqresp.py    the frequency response: steps, tone fit, gain, corners
   waveio.py      reading waveforms from CSV / NPY files
   webapp.py      stdlib HTTP server, measurement worker, JSON API
   webpage.py     the single-file web interface (canvas charts, no CDN)
@@ -1301,6 +1380,7 @@ tests/
   test_i18n.py        locale files, fallback, user overrides
   test_pdf.py         the PDF writer and the report
   test_sweep.py       the level sweep: verdicts, SCPI, web, command line
+  test_fresp.py       the frequency response: accuracy, SCPI, web, CLI
   test_web_params.py  every command-line option has a control in the interface
   test_web_apply.py   values sent from the interface really take effect
   test_restart.py     restarting from the interface
@@ -1348,6 +1428,7 @@ python3 tests/test_faults.py       # dropouts and interruptions
 python3 tests/test_i18n.py         # locale files, fallback, user overrides
 python3 tests/test_pdf.py          # the PDF writer and the report
 python3 tests/test_sweep.py        # the level sweep, end to end
+python3 tests/test_fresp.py        # the frequency response, end to end
 python3 tests/test_web_params.py   # command line <-> web interface
 python3 tests/test_web_apply.py    # every web parameter really takes effect
 python3 tests/test_platform.py     # the Windows and Unix branches, side by side

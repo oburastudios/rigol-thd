@@ -71,6 +71,10 @@ EXEMPT = {
     "--gen-source": "the Level sweep card (generator)",
     "--sweep-settle": "the Level sweep card (settle)",
     "--sweep-scale": "the Level sweep card (vertical scale)",
+    "--fresp": "the Frequency response card (from, to, points)",
+    "--fresp-level": "the Frequency response card (level)",
+    "--fresp-in": "the Frequency response card (input channel)",
+    "--fresp-atten": "the Frequency response card (output attenuator)",
 }
 
 #: The sweep options are not measurement settings: they have their own
@@ -79,6 +83,9 @@ SWEEP_FIELDS = {
     "--sweep-level": ("swa", "swb", "swn"), "--gen-freq": ("swf",),
     "--gen-source": ("swsrc",), "--sweep-settle": ("sws",),
     "--sweep-scale": ("swscale",),
+    "--fresp": ("fra", "frb", "frn", "frout", "frsrc", "frs", "bfr"),
+    "--fresp-level": ("frlvl",), "--fresp-in": ("frin",),
+    "--fresp-atten": ("fratt",),
 }
 
 

@@ -13,6 +13,14 @@ Example resource strings::
 generator's distortion); ``aK=`` is absolute (peak volts, stays put, like
 crosstalk inside the instrument).  The simulated generator (``gen_*``)
 drives ``ampl`` and ``f0``, so a level sweep can be run without hardware.
+
+``amp=G`` puts an amplifier of gain G (linear, as the channel sees it) in
+front of channel ``amp_ch`` (1); every other channel sees the generator
+itself.  Its response falls off below ``amp_fl`` (first order) and above
+``amp_fh`` (second order, Butterworth), so a frequency response can be
+run without hardware::
+
+    sim:amp=2,amp_fl=10,amp_fh=40000     # 1 = amplifier output, 2 = input
 """
 from __future__ import annotations
 
@@ -37,6 +45,10 @@ _DEFAULTS = dict(
     points=1_000_000,
     jitter=0.0,      # sampling jitter, seconds rms
     clip=0.0,        # clip at this voltage when > 0
+    amp=0.0,         # an amplifier in front of amp_ch (0: none)
+    amp_ch=1.0,
+    amp_fl=10.0,     # Hz, -3 dB low (first order)
+    amp_fh=50000.0,  # Hz, -3 dB high (second order)
 )
 
 
@@ -86,6 +98,7 @@ class SimScope:
         self._mem = int(self.cfg["points"])
         self._fs = self.cfg["fs"] or max(
             20 * self.cfg["f0"] * 20, 1e6)
+        self._vdiv: dict[int, float] = {}       # per channel; 1 is cfg["vdiv"]
         self._gen = {"func": "SIN", "freq": f"{self.cfg['f0']:g}",
                      "vpp": f"{2 * self.cfg['ampl']:g}", "offset": "0",
                      "output": "0"}
@@ -101,7 +114,31 @@ class SimScope:
     def channel_display(self, ch, on=True): pass
     def configure_channel(self, ch, **kw):
         if kw.get("scale"):
-            self.cfg["vdiv"] = kw["scale"]
+            self._set_vdiv(ch, kw["scale"])
+
+    def _get_vdiv(self, ch) -> float:
+        return self.cfg["vdiv"] if ch == 1 else self._vdiv.get(
+            ch, self.cfg["vdiv"])
+
+    def _set_vdiv(self, ch, v) -> None:
+        if ch == 1:
+            self.cfg["vdiv"] = float(v)
+        else:
+            self._vdiv[ch] = float(v)
+
+    def _amplified(self, ch) -> bool:
+        return self.cfg["amp"] > 0 and ch == int(self.cfg["amp_ch"])
+
+    def _gain(self, ch, freq):
+        """The channel's transfer at ``freq``: 1, or the amplifier's."""
+        c = self.cfg
+        if not self._amplified(ch):
+            return 1.0 + 0j
+        s = 1j * freq
+        hp = s / (s + c["amp_fl"]) if c["amp_fl"] > 0 else 1.0
+        x = s / c["amp_fh"] if c["amp_fh"] > 0 else 0.0
+        lp = 1.0 / (x * x + math.sqrt(2.0) * x + 1.0)
+        return c["amp"] * hp * lp
     def configure_acquire(self, atype="HRESolution", averages=None, mem_depth=None):
         self._atype = atype
         if mem_depth not in (None, "AUTO"):
@@ -118,11 +155,12 @@ class SimScope:
                 "FREQuency": self.cfg["f0"]}.get(item, float("nan"))
     def measure_frequency(self, ch, retries=1): return self.cfg["f0"]
     def channel_info(self, ch):
-        return {"channel": ch, "scale_v_div": self.cfg["vdiv"], "offset_v": 0.0,
+        return {"channel": ch, "scale_v_div": self._get_vdiv(ch), "offset_v": 0.0,
                 "coupling": "AC", "bwlimit": "20M", "probe": 1.0,
                 "impedance": "OMEG", "units": "VOLT"}
     def vertical_autoscale(self, ch, **kw):
-        self.cfg["vdiv"] = max(2 * self.cfg["ampl"] / 6.4, 1e-3)
+        peak = self.cfg["ampl"] * abs(self._gain(ch, self.cfg["f0"]))
+        self._set_vdiv(ch, max(2 * peak / 6.4, 1e-3))
         return self.channel_info(ch)
     def average_settle(self, averages, extra=0.0): pass
 
@@ -145,7 +183,7 @@ class SimScope:
     def auto_setup(self, ch=1, *, f0=None, cycles=200, max_harmonic=20,
                    oversample=6.0, acq="HRESolution", averages=None,
                    coupling="AC", bwlimit="auto", max_mem=10_000_000,
-                   autoscale=True):
+                   autoscale=True, extra=()):
         f0 = f0 or self.cfg["f0"]
         self.cfg["f0"] = f0
         self._fs = max(oversample * max_harmonic * f0, 1e4)
@@ -153,7 +191,8 @@ class SimScope:
         self._mem = int(min(max(want, 1000), max_mem))
         self._fs = self._mem / (cycles / f0)
         if autoscale:
-            self.vertical_autoscale(ch)
+            for c in (ch, *extra):
+                self.vertical_autoscale(c)
         self.configure_acquire(acq, averages, self._mem)
         return {"f0_measured": f0, "sample_rate": self._fs,
                 "mem_depth": float(self._mem), "timebase_s_div": cycles / f0 / 10,
@@ -177,27 +216,14 @@ class SimScope:
         c = self.cfg
         n = int(min(self._mem, max_points or self._mem))
         fs = float(self._fs)
-        rng = np.random.default_rng(12345)
-        t = np.arange(n, dtype=np.float64) / fs
-        if c["jitter"] > 0:
-            t = t + rng.normal(0.0, c["jitter"], n)
-        a = c["ampl"]
-        x = a * np.sin(2 * np.pi * c["f0"] * t)
-        for k, dbc in sorted(c["harmonics_dbc"].items()):
-            ak = a * 10 ** (dbc / 20.0)
-            x += ak * np.sin(2 * np.pi * k * c["f0"] * t + 0.3 * k)
-        for k, ak in sorted(c.get("harmonics_fixed", {}).items()):
-            x += ak * np.sin(2 * np.pi * k * c["f0"] * t + 0.7 * k)
-        if c["hum"] > 0:
-            x += c["hum"] * np.sin(2 * np.pi * c["hum_f"] * t + 1.1)
-        x += c["dc"]
-        if c["noise"] > 0:
-            x += rng.normal(0.0, c["noise"], n)
+        # channel 1 keeps the seed it always had: recorded results stay put
+        rng = np.random.default_rng(12345 + (ch - 1) * 7)
+        x = self._clean(ch, n, fs, rng)
         if c["clip"] > 0:
             x = np.clip(x, -c["clip"], c["clip"])
 
         bits = int(c["bits"])
-        fullscale = 8.0 * c["vdiv"]
+        fullscale = 8.0 * self._get_vdiv(ch)
         code_min = code_max = 0
         code_fs = (1 << 16) - 1
         if bits > 0:
@@ -224,6 +250,39 @@ class SimScope:
         }
         meta.update({f"ch_{k}": v for k, v in self.channel_info(ch).items()})
         return fs, x, meta
+
+
+def _components(c: dict) -> list[tuple[float, float, float]]:
+    """(frequency, peak volts, phase) of everything the source plays."""
+    a, f0 = c["ampl"], c["f0"]
+    out = [(f0, a, 0.0)]
+    for k, dbc in sorted(c["harmonics_dbc"].items()):
+        out.append((k * f0, a * 10 ** (dbc / 20.0), 0.3 * k))
+    for k, ak in sorted(c.get("harmonics_fixed", {}).items()):
+        out.append((k * f0, ak, 0.7 * k))
+    if c["hum"] > 0:
+        out.append((c["hum_f"], c["hum"], 1.1))
+    return out
+
+
+def _clean(self, ch: int, n: int, fs: float, rng) -> np.ndarray:
+    """What channel ``ch`` sees before the ADC: each tone through the
+    channel's transfer (amplitude and phase), plus the noise."""
+    c = self.cfg
+    t = np.arange(n, dtype=np.float64) / fs
+    if c["jitter"] > 0:
+        t = t + rng.normal(0.0, c["jitter"], n)
+    x = np.zeros(n)
+    for f, a, ph in _components(c):
+        g = self._gain(ch, f)
+        x += a * abs(g) * np.sin(2 * np.pi * f * t + ph + np.angle(g))
+    x += c["dc"]
+    if c["noise"] > 0:
+        x += rng.normal(0.0, c["noise"], n)
+    return x
+
+
+SimScope._clean = _clean
 
 
 def expected_thd(resource: str = "sim") -> float:

@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
   # level sweep with the built-in generator: 100 mV -> 1 V rms, 6 steps
   rigol-thd --scope 192.168.1.50 --sweep-level 0.1:1:6 --gen-freq 1000 \\
             --acq AVER --averages 64 --out run/sweep
+
+  # frequency response of an amplifier: output on CH1 through a 1/10
+  # divider, input on CH2, 20 Hz - 20 kHz in 31 points
+  rigol-thd --scope 192.168.1.50 --fresp 20:20000:31 --ch 1 --fresp-in 2 \\
+            --fresp-atten 10 --fresp-level 0.1 --out run/amp
 """)
 
     g = p.add_argument_group("connection")
@@ -198,6 +203,24 @@ def build_parser() -> argparse.ArgumentParser:
                         "(fixed, default: harmonics from the ADC then do "
                         "not pass for the generator's) or set at every "
                         "level (follow)")
+
+    g = p.add_argument_group("frequency response (built-in generator)")
+    g.add_argument("--fresp", metavar="START:STOP:POINTS",
+                   help="step the generator from START to STOP Hz in POINTS "
+                        "logarithmic steps and measure the gain at each "
+                        "(e.g. 20:20000:31); --ch reads the output, "
+                        "--gen-source and --sweep-settle apply")
+    g.add_argument("--fresp-level", type=float, default=0.1, metavar="VRMS",
+                   help="generator level for --fresp (default 0.1)")
+    g.add_argument("--fresp-in", type=int, default=0, choices=[0, 1, 2, 3, 4],
+                   metavar="CH",
+                   help="the channel reading the device's input "
+                        "(recommended; 0 = none: the generator's level is "
+                        "taken as the input and the phase is not measured)")
+    g.add_argument("--fresp-atten", type=float, default=1.0, metavar="X",
+                   help="ratio of a divider between the device's output and "
+                        "the oscilloscope (10 for 9k + 1k); the gain is "
+                        "multiplied back by it (default 1)")
 
     g = p.add_argument_group("analysis from a file")
     g.add_argument("--from-csv", metavar="FILE",
@@ -419,6 +442,85 @@ def _run_sweep(scope, args) -> int:
             print("  " + t("cli.wrote", files=", ".join(
                 os.path.basename(m) for m in made)))
     return 0 if len(points) == len(levels) else 1
+
+
+def _run_fresp(scope, args) -> int:
+    """--fresp: step the generator's frequency, print the response."""
+    import json
+    from . import freqresp as fr
+    start, stop, n = fr.parse_range(args.fresp)
+    freqs = fr.freq_steps(start, stop, n)
+    level = fr.check_level(args.fresp_level)
+    out, inp = args.ch, args.fresp_in or None
+    if inp == out:
+        raise fr.FreqRespError(t("err.fr_same_ch"))
+    if not (args.fresp_atten >= 1.0):
+        raise fr.FreqRespError(t("err.fr_atten"))
+    talk = not (args.quiet or args.json_stdout)
+    extra = (inp,) if inp else ()
+    if args.probe is not None:
+        for c in (out, *extra):
+            scope.configure_channel(c, probe=args.probe)
+
+    def measure(f):
+        scope.auto_setup(
+            out, f0=f, cycles=fr.CYCLES, max_harmonic=fr.HARMONICS,
+            oversample=args.oversample, acq=ACQ_MAP[args.acq],
+            averages=args.averages, coupling=args.coupling,
+            bwlimit=args.bwlimit, max_mem=int(args.max_mem), extra=extra)
+        read = dict(mode=args.mode, fmt=args.fmt,
+                    max_points=args.points or int(args.max_mem),
+                    retries=max(0, args.retries))
+        o = scope.read_waveform(out, **read)
+        r = scope.read_waveform(inp, **read) if inp else None
+        row, res = fr.point_from(o, r, f, level=level,
+                                 atten=args.fresp_atten)
+        return row, res, o[1], o[2]
+
+    def on_step(i, n, row, r, v, meta):
+        if talk:
+            ph = row.get("phase_deg")
+            print("  " + t("cli.fr_step", i=i + 1, n=n,
+                           f=fr.fmt_hz(row["freq_hz"]),
+                           db=f"{row['gain_db']:+.2f}",
+                           phase=(f", {ph:+.1f}°" if ph is not None
+                                  else "")) + ("  !" if row["clipped"]
+                                               else ""))
+
+    if talk:
+        print(t("cli.fr_start", n=len(freqs), level=f"{level:g}",
+                src=args.gen_source, out=out,
+                inp=f"CH{inp}" if inp else t("cli.fr_no_input")))
+    rows = fr.run_freq_sweep(scope, freqs, measure, source=args.gen_source,
+                             level=level, settle=args.sweep_settle,
+                             on_step=on_step)
+    summary = fr.summarize(rows)
+    doc = {"level_vrms": level, "source": args.gen_source, "output": out,
+           "input": inp, "atten": args.fresp_atten, "points": rows,
+           "summary": summary, "summary_text": fr.summary_lines(summary)}
+    if args.json_stdout:
+        print(json.dumps(doc, ensure_ascii=False))
+    elif not args.quiet:
+        print("\n" + fr.format_text(rows, summary, bool(inp)))
+    if args.out and rows:
+        d = os.path.dirname(args.out)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        made = [fr.write_csv(f"{args.out}_fresp.csv", rows)]
+        with open(f"{args.out}_fresp.json", "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=1, ensure_ascii=False)
+        made.append(f"{args.out}_fresp.json")
+        try:
+            from .plotting import plot_fresp
+            made.append(plot_fresp(rows, summary, f"{args.out}_fresp.png",
+                                   dark=args.dark))
+        except Exception as exc:
+            print(f"{t('cli.warn_prefix')} {t('cli.plot_failed', error=exc)}",
+                  file=sys.stderr)
+        if talk:
+            print("  " + t("cli.wrote", files=", ".join(
+                os.path.basename(m) for m in made)))
+    return 0 if len(rows) == len(freqs) else 1
 
 
 # --------------------------------------------------------------------------
@@ -685,6 +787,8 @@ def main(argv: list[str] | None = None) -> int:
             print(t("cli.connected", idn=scope.idn))
         if args.sweep_level:
             return _run_sweep(scope, args)
+        if args.fresp:
+            return _run_fresp(scope, args)
 
         def _setup():
             if args.probe is not None or args.vdiv is not None:

@@ -2,6 +2,51 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.5.0]
+
+### Added
+- **Frequency response: gain against frequency.** The built-in generator
+  steps through a range (logarithmic points) at a fixed level; one
+  channel reads the device's output, a second one -- recommended -- its
+  input, both from one capture. A sine of the generator's frequency is
+  fitted to each (amplitude and phase); their ratio is the gain, the
+  difference the phase (`rigol_thd/freqresp.py`).
+  - With an input channel the oscilloscope's AC coupling and bandwidth and
+    the generator's level cancel; without one the input is the set level
+    and no phase is given.
+  - An output divider's ratio (`atten`) is multiplied back, for a power
+    amplifier read through one.
+  - Summary: the gain at the point nearest 1 kHz, the -3 dB corners
+    (interpolated on the log axis, "below/above" when the response is
+    still flat at an end), the deviation over the range. Clipped points
+    are marked and left out.
+  - A record whose frequency is off the generator's (taken before it
+    moved) is read again; the generator is put back afterwards, also on
+    failure.
+  - Web: a *Frequency response* card (generator, output and input
+    channels, level, range, points, attenuator, settle) with a gain chart
+    (log frequency, phase on a second axis, -3 dB marked), the summary, a
+    folding table, CSV/JSON downloads; progress dialog; `GET/POST
+    /api/fresp`, `/api/download/fresp`, `fresp_json`, `fresp_png`.
+  - CLI: `--fresp START:STOP:POINTS`, `--fresp-level`, `--fresp-in`,
+    `--fresp-atten` (with `--ch`, `--gen-source`, `--sweep-settle`);
+    `--out` writes `_fresp.csv`, `_fresp.json` and, with matplotlib,
+    `_fresp.png` (`plotting.plot_fresp`).
+  - Simulation: `amp=G` (with `amp_ch`, `amp_fl`, `amp_fh`) puts an
+    amplifier of known response in front of a channel; every other
+    channel sees the generator. V/div is per channel.
+  - `tests/test_fresp.py`: gain within 0.002 dB and phase within 0.01
+    degrees of the model from 5 Hz to 200 kHz; SCPI against the mock;
+    web and command line.
+- `auto_setup(extra=...)`: further channels switched on, coupled,
+  band-limited and scaled on their own.
+
+### Changed
+- README, *How low you can go*: on the MSO5104 (firmware 00.01.03) WORD
+  data carries 8 significant bits (25 codes a division), so HRES does not
+  add resolution at the computer; the measured floor is about 0.2 % THD,
+  not 0.01 %.
+
 ## [2.4.4]
 
 ### Changed

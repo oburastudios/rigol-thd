@@ -255,6 +255,70 @@ def plot_to_png(r: ThdResult, path: str, v: np.ndarray | None = None,
     return save_png(fig, path)
 
 
+def plot_fresp(rows: list[dict], summary: dict, png_path: str, *,
+               dark: bool = False, title: str | None = None) -> str:
+    """Gain (dB) against frequency on a log axis; the phase, when it was
+    measured, on a second axis; the -3 dB corners marked."""
+    _require_mpl()
+    import matplotlib
+    matplotlib.use("Agg", force=False)
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import FuncFormatter
+
+    t = theme(dark)
+    pts = sorted((r for r in rows if math.isfinite(r.get("gain_db",
+                                                         float("nan")))),
+                 key=lambda r: r["freq_hz"])
+    fig = Figure(figsize=(9, 4.2), dpi=110, facecolor=t["surface"])
+    ax = fig.add_subplot(111)
+    _style_axes(ax, t)
+    ax.set_xscale("log")
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _p: _hz(x)))
+    ok = [r for r in pts if not r.get("clipped")]
+    bad = [r for r in pts if r.get("clipped")]
+    ax.plot([r["freq_hz"] for r in pts], [r["gain_db"] for r in pts],
+            color=t["s1"], linewidth=1.6, zorder=3)
+    ax.plot([r["freq_hz"] for r in ok], [r["gain_db"] for r in ok],
+            linestyle="none", marker="o", markersize=3.6, color=t["s1"],
+            markeredgecolor=t["surface"], markeredgewidth=0.7, zorder=4)
+    if bad:
+        ax.plot([r["freq_hz"] for r in bad], [r["gain_db"] for r in bad],
+                linestyle="none", marker="o", markersize=5,
+                markerfacecolor=t["surface"], markeredgecolor=t["s1"],
+                zorder=4, label="clipped")
+    ref = summary.get("ref_gain_db")
+    if ref is not None:
+        ax.axhline(ref - 3.0, color=t["muted"], linewidth=0.8,
+                   linestyle=(0, (4, 3)), zorder=2)
+        for key, ok_key in (("f_low_hz", "low_reached"),
+                            ("f_high_hz", "high_reached")):
+            f = summary.get(key)
+            if f and summary.get(ok_key):
+                ax.axvline(f, color=t["muted"], linewidth=0.8,
+                           linestyle=(0, (4, 3)), zorder=2)
+                ax.annotate(f"{_t('plot.fr_corner')}  {_hz(f)}",
+                            (f, ref - 3.0), textcoords="offset points",
+                            xytext=(5, -12), fontsize=8, color=t["text"])
+    ax.set_xlabel(_t("web.fr_xlab"))
+    ax.set_ylabel(_t("web.fr_ylab"))
+    ph = [r for r in pts if r.get("phase_deg") is not None]
+    if ph:
+        a2 = ax.twinx()
+        a2.plot([r["freq_hz"] for r in ph], [r["phase_deg"] for r in ph],
+                color=t["s2"], linewidth=1.2, linestyle=(0, (5, 3)))
+        a2.set_ylabel(_t("web.fr_phase_lab"), color=t["muted"], size=9)
+        a2.tick_params(colors=t["muted"], labelsize=8, length=3, width=0.8)
+        a2.set_ylim(-180, 180)
+        a2.set_yticks(range(-180, 181, 45))
+        for side in ("top", "left", "bottom"):
+            a2.spines[side].set_visible(False)
+        a2.spines["right"].set_color(t["line"])
+    ax.set_title(title or _t("plot.fr_title"), loc="left", color=t["text"])
+    fig.tight_layout()
+    fig.savefig(png_path, facecolor=fig.get_facecolor())
+    return png_path
+
+
 def plot_trend(csv_path: str, png_path: str, *, dark: bool = False) -> str:
     """A THD-over-time curve from the CSV append_trend builds up."""
     _require_mpl()

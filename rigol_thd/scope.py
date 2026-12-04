@@ -870,14 +870,19 @@ class MSO5000:
         acq: str = "HRESolution", averages: int | None = None,
         coupling: str = "AC", bwlimit: str | None = "auto",
         max_mem: int = 10_000_000, autoscale: bool = True,
+        extra: tuple[int, ...] = (),
     ) -> dict:
         """Set channel, time base and memory depth for a THD measurement.
 
         The goal: a record of at least ``cycles`` whole cycles, sampled at
         ``oversample`` times the frequency of harmonic ``max_harmonic``.
+        ``extra`` channels (a frequency response's input) are switched on,
+        coupled and band-limited the same way, and scaled on their own;
+        the frequency comes from ``ch``.
         """
-        self.channel_display(ch, True)
-        self.configure_channel(ch, coupling=coupling)
+        for c in (ch, *extra):
+            self.channel_display(c, True)
+            self.configure_channel(c, coupling=coupling)
         self.configure_acquire(atype=acq, averages=averages, mem_depth="AUTO")
         self.run()
         time.sleep(0.4)
@@ -892,7 +897,8 @@ class MSO5000:
             bwlimit = ("20M" if fmax < 8e6
                        else ("250M" if fmax < 100e6 else "OFF"))
         if bwlimit:
-            self.configure_channel(ch, bwlimit=bwlimit)
+            for c in (ch, *extra):
+                self.configure_channel(c, bwlimit=bwlimit)
 
         # time base: ten divisions should hold `cycles` cycles
         want_T = cycles / f0
@@ -906,7 +912,8 @@ class MSO5000:
         self.configure_acquire(atype=acq, mem_depth=depth)
 
         if autoscale:
-            self.vertical_autoscale(ch)
+            for c in (ch, *extra):
+                self.vertical_autoscale(c)
 
         if averages and acq.upper().startswith("AVER"):
             self.average_settle(averages)
