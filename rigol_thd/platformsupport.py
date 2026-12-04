@@ -48,7 +48,7 @@ def config_base(plat: str | None = None,
     if base:
         return base
     home = env.get("HOME") or os.path.expanduser("~")
-    return os.path.join(home, ".config")
+    return home.rstrip("/") + "/.config"   # not os.path: plat may be forced
 
 
 #: The system-wide directory the systemd unit uses; it has no Windows twin.

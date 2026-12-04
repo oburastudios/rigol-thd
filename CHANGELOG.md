@@ -2,6 +2,21 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.2.1]
+
+### Fixed
+- **Restart from the web interface on Windows.** The restart thread closed
+  the listening socket underneath `serve_forever()`, whose `select()` then
+  failed with WinError 10038; the process died before the replacement was
+  spawned, so the server went away and did not come back. The loop is now
+  stopped with `shutdown()` and the main thread closes the port and
+  respawns. Unix (`os.execv`) is unchanged.
+- `platformsupport.config_base` joined a Unix path with `os.path`, which on
+  Windows gave `/home/user\.config` when the platform was forced.
+- `tests/test_platform.py`: the port probe's listener had a backlog of 1,
+  so Windows refused the second probe. These three only showed up on a real
+  Windows machine; the suite now passes there (9/9).
+
 ## [2.2.0]
 
 ### Added

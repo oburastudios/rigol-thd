@@ -775,6 +775,8 @@ _RESTART_CWD = ""
 
 #: The listening server, so the restart can free the port before respawning.
 _HTTPD = None
+#: Windows: set when serve_forever() was stopped for a restart.
+_RESTART_PENDING = False
 
 
 def _capture_restart_cmd() -> None:
@@ -810,10 +812,14 @@ def _restart_process(delay: float = 0.6) -> None:
         sys.stdout.flush()
         sys.stderr.flush()
         if is_windows() and _HTTPD is not None:
-            try:                      # free the port for the new process
-                _HTTPD.server_close()
-            except Exception:
-                pass
+            # Closing the socket under serve_forever() makes its select()
+            # raise WinError 10038 and the process dies before the
+            # replacement is spawned.  Stop the loop instead and let the
+            # main thread close the port and respawn (see run_web).
+            global _RESTART_PENDING
+            _RESTART_PENDING = True
+            _HTTPD.shutdown()
+            return
         try:
             replace_process(_RESTART_CMD, _RESTART_CWD)
         except Exception as exc:      # if that fails the process must die,
@@ -906,4 +912,11 @@ def run_web(port: int = 8080, bind: str = "0.0.0.0", *, profile: str = "auto",
         st.stop()
         st.disconnect()
         httpd.server_close()
+    if _RESTART_PENDING:              # Windows: the port is free now
+        try:
+            replace_process(_RESTART_CMD, _RESTART_CWD)
+        except Exception as exc:
+            print(t("srv.restart_failed", error=exc))
+            sys.stdout.flush()
+            return 1
     return 0

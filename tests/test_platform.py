@@ -146,7 +146,7 @@ def test_keepalive() -> None:
 
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
+    srv.listen(8)     # never accepted: with 1, Windows refuses the second probe
     taken = srv.getsockname()[1]
     try:
         check(ps.port_in_use("127.0.0.1", taken) is True,

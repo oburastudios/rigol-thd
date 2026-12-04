@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rigol-thd"
-version = "2.2.0"
+version = "2.2.1"
 description = "Harmonic distortion measurement with a Rigol MSO5000 (MSO5104): THD, THD+N, SINAD, SNR, ENOB, SFDR"
 readme = "README.md"
 requires-python = ">=3.9"
