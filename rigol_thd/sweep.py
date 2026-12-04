@@ -119,6 +119,11 @@ def point_from_result(r, level: float, readback_vpp: float | None) -> dict:
         "noise_vrms": float(r.noise_vrms),
         "floor_vrms": float(floor),
         "harmonics": harm,
+        # a clipped point makes harmonics of its own: kept in the table,
+        # left out of every fit
+        "clipped": bool(getattr(r, "clipped", False)),
+        "adc_span": (float(r.adc_span)
+                     if getattr(r, "adc_span", None) is not None else None),
         "warnings": list(r.warnings),
     }
 
@@ -157,7 +162,8 @@ def summarize(points: list[dict],
         pts = [(p["v1_rms"], p["harmonics"][key]["vrms"],
                 p["harmonics"][key]["dbc"])
                for p in points
-               if key in p.get("harmonics", {})
+               if not p.get("clipped")
+               and key in p.get("harmonics", {})
                and p["harmonics"][key]["measured"]
                and p["v1_rms"] > 0 and p["harmonics"][key]["vrms"] > 0]
         row = {"order": k, "points": len(pts), "of": len(points),
@@ -261,14 +267,17 @@ def write_sweep_csv(path: str, points: list[dict],
                     orders: tuple[int, ...] = CLASSIFY_ORDERS) -> str:
     """One row per level; per harmonic its Vrms, dBc and whether measured."""
     head = ["set_vrms", "set_vpp", "readback_vpp", "v1_rms", "f0_hz",
-            "thd_f_pct", "thdn_f_pct", "noise_vrms", "floor_vrms", "vdiv"]
+            "thd_f_pct", "thdn_f_pct", "noise_vrms", "floor_vrms", "vdiv", "adc_span", "clipped"]
+    base = len(head)
     for k in orders:
         head += [f"h{k}_vrms", f"h{k}_dbc", f"h{k}_measured"]
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(head)
         for p in points:
-            row = [p[c] if p.get(c) is not None else "" for c in head[:10]]
+            row = [int(p[c]) if isinstance(p.get(c), bool)
+                   else p[c] if p.get(c) is not None else ""
+                   for c in head[:base]]
             for k in orders:
                 h = p["harmonics"].get(str(k))
                 row += ([f"{h['vrms']:.6e}", f"{h['dbc']:.2f}",
@@ -283,9 +292,15 @@ def write_sweep_csv(path: str, points: list[dict],
 SCALES = ("fixed", "follow")
 
 
-def notes(scale: str) -> list[str]:
+def notes(scale: str, points: list[dict] | None = None) -> list[str]:
     """What the reader has to know to read the verdicts right."""
-    return [t("sweep.follow_note")] if scale == "follow" else []
+    out = [t("sweep.follow_note")] if scale == "follow" else []
+    clipped = [p for p in points or [] if p.get("clipped")]
+    if clipped:
+        out.append(t("sweep.clipped_note", n=len(clipped),
+                     levels=", ".join(f"{p['set_vrms']:.4g}"
+                                      for p in clipped)))
+    return out
 
 
 def format_sweep_text(points: list[dict], summary: list[dict],
@@ -303,10 +318,11 @@ def format_sweep_text(points: list[dict], summary: list[dict],
             mark = "" if h["measured"] else "*"
             return f"{h['dbc']:8.1f} {h['vrms'] * 1e6:8.1f}{mark:1s}"
 
-        lines.append(f"  {p['set_vrms']:8.4g} {p['v1_rms']:9.4f} "
+        lines.append(f"{'!' if p.get('clipped') else ' ':>2s}"
+                     f"{p['set_vrms']:8.4g} {p['v1_rms']:9.4f} "
                      f"{p['thd_f_pct']:9.4f} {p['thdn_f_pct']:9.4f} "
                      f"{cell(h2)} {cell(h3)}")
     lines += ["  " + t("sweep.floor_note"), ""]
-    lines += ["  " + n for n in notes(scale)]
+    lines += ["  " + n for n in notes(scale, points)]
     lines += ["  " + verdict_text(row) for row in summary]
     return "\n".join(lines)

@@ -132,6 +132,10 @@ class ThdResult:
     worst: Harmonic | None = None
     fit: dict | None = None
     warnings: list[str] = field(default_factory=list)
+    # the same findings as flags, for code that must not parse the
+    # (translated) warnings: the level sweep leaves clipped points out
+    clipped: bool = False
+    adc_span: float | None = None     # share of the 8 vertical divisions
     spectrum: dict = field(default_factory=dict, repr=False)
 
     # -- derived views -------------------------------------------------
@@ -647,6 +651,7 @@ def analyze(
     vrms_total = float(np.sqrt(np.mean(vv ** 2)))
 
     # clipping / resolution warnings
+    clipped, span = False, None
     if meta:
         cmin, cmax = meta.get("code_min"), meta.get("code_max")
         cfs = meta.get("code_fullscale")
@@ -713,4 +718,5 @@ def analyze(
         noise_vrms=noise_vrms, noise_density=noise_density,
         harmonics=harmonics, spurs=spurs, worst=worst, fit=fit,
         warnings=warnings, spectrum=spectrum,
+        clipped=bool(clipped), adc_span=span,
     )

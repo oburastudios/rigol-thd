@@ -298,6 +298,7 @@ progress::-moz-progress-bar{background:var(--accent);border-radius:99px}
 td.nm{color:var(--faint)}
 #swtbl th:last-child,#swtbl td:last-child{text-align:right}
 #swtbl th .u{text-transform:none}
+#swtbl tr.clip td{color:var(--bad)}
 canvas{display:block;width:100%;touch-action:none}
 #csp{height:330px} #cwv{height:210px} #csw{height:300px}
 @media(max-width:620px){#csp{height:250px} #cwv{height:165px} #csw{height:230px}}
@@ -601,7 +602,7 @@ td:last-child{color:var(--mut);font-size:.78rem}
       <th><span class="u">V/div</span></th><th>THD %</th><th>THD+N %</th><th>H2 <span class="u">dBc</span></th><th>H2 <span class="u">&micro;V</span></th>
       <th>H3 <span class="u">dBc</span></th><th>H3 <span class="u">&micro;V</span></th></tr></thead><tbody></tbody></table>
     </div>
-    <div class="small" style="margin:8px 2px">{{web.sw_floor_note}}</div>
+    <div class="small" style="margin:8px 2px">{{web.sw_floor_note}}<br>{{web.sw_clip_note}}</div>
     <div class="dl">
       <a href="/api/download/sweep">{{web.dl_sweep_csv}}</a>
       <a href="/api/download/sweep_json">{{web.dl_sweep_json}}</a>
@@ -1198,7 +1199,8 @@ function showSweep(d){SW.data=d;
     (h.measured?'':'*')+'</td><td class="mono'+(h.measured?'':' nm')+'">'+
     f2(h.vrms*1e6,1)+'</td>';
   $('swtbl').tBodies[0].innerHTML=d.points.map(p=>
-    '<tr><td class="mono">'+eng(p.set_vrms,'V',3)+'</td>'+
+    '<tr'+(p.clipped?' class="clip"':'')+'><td class="mono">'+
+    (p.clipped?'! ':'')+eng(p.set_vrms,'V',3)+'</td>'+
     '<td class="mono">'+eng(p.v1_rms,'V',4)+'</td>'+
     '<td class="mono">'+(p.vdiv!=null?eng(p.vdiv,'V',3):'-')+'</td>'+
     '<td class="mono">'+f2(p.thd_f_pct,4)+'</td>'+

@@ -726,8 +726,14 @@ class MSO5000:
 
     # -- vertical autoscale ------------------------------------------------
     def vertical_autoscale(self, ch: int, fill: float = 0.80,
-                           iterations: int = 5, settle: float = 0.35) -> dict:
-        """Fill about ``fill`` of the screen, for the best use of the ADC."""
+                           iterations: int = 8, settle: float = 0.35) -> dict:
+        """Fill about ``fill`` of the screen, for the best use of the ADC.
+
+        A clipped signal measures no larger than the screen, so its Vpp
+        cannot say how far to go: from 10 mV/div a 2.8 Vpp sine would only
+        creep up one 1-2-5 step per round.  A signal that fills the screen
+        is taken as an overrange instead, and the scale jumps by 2.5x.
+        """
         for _ in range(iterations):
             time.sleep(settle)
             vpp = self.measure("VPP", ch)
@@ -744,6 +750,10 @@ class MSO5000:
             new_scale = _snap_up(need, VOLT_DIVS)
             cur_scale = self.query_float(f":CHANnel{ch}:SCALe?")
             cur_off = self.query_float(f":CHANnel{ch}:OFFSet?")
+            if (math.isfinite(cur_scale) and cur_scale > 0
+                    and vpp >= 0.95 * 8.0 * cur_scale):
+                new_scale = max(new_scale, _snap_up(cur_scale * 2.5, VOLT_DIVS))
+                mid = 0.0                        # a clipped mid means nothing
             new_off = -mid
             # round the offset to a step the sensitivity can express
             step = new_scale / 50.0

@@ -334,12 +334,16 @@ class MockScope:
         if up.startswith(":MEAS"):
             if "FREQ" in up:
                 return reply(f"{self.f0:.6e}")
+            # like the real thing, the measurements see only the screen
+            # (when the scale is tracked): a clipped sine measures 8 div
+            top = (min(self.ampl, 4.0 * self.vdiv) if self.track_scale
+                   else self.ampl)
             if "VPP" in up:
-                return reply(f"{2*self.ampl:.6e}")
+                return reply(f"{2*top:.6e}")
             if "VTOP" in up or "VMAX" in up:
-                return reply(f"{self.ampl:.6e}")
+                return reply(f"{top:.6e}")
             if "VBAS" in up or "VMIN" in up:
-                return reply(f"{-self.ampl:.6e}")
+                return reply(f"{-top:.6e}")
             return reply("9.9E37")
 
         if "?" in up:

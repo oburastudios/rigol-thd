@@ -2,6 +2,23 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.1]
+
+### Fixed
+- **The vertical autoscale got stuck below a big signal.** A clipped
+  signal measures no larger than the screen, so from a sensitive scale
+  each round only went one 1-2-5 step up; after five rounds it stopped
+  short. Seen on the real instrument: the level sweep fixed the scale at
+  0.2 V/div (1.6 Vpp window) for a 2.83 Vpp top level. A signal that fills
+  the screen now counts as an overrange and the scale jumps 2.5x; up to
+  eight rounds.
+- **Clipped sweep points no longer enter the verdicts.** Clipping makes
+  harmonics of its own: on that sweep the top two levels clipped and H3
+  and H5 read "grows faster than the level (slope 2)". They stay in the
+  table (marked `!`, CSV/JSON field `clipped`) with a note naming them.
+  The analysis result carries `clipped` and `adc_span` as flags, so code
+  no longer has to read the translated warnings.
+
 ## [2.4.0]
 
 ### Changed

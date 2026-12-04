@@ -346,6 +346,7 @@ class AppState:
                     sw["summary"] = summarize(sw["points"])
                     sw["verdicts"] = [verdict_text(row)
                                       for row in sw["summary"]]
+                    sw["notes"] = notes(scale, sw["points"])
                     self.sweep_seq += 1
                     self.status = t("srv.sweep_step", i=i + 1, n=n,
                                     level=f"{pt['set_vrms']:.4g}")

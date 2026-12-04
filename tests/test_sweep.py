@@ -126,6 +126,22 @@ def test_verdicts() -> None:
     check(sw.notes("follow") and not sw.notes("fixed"),
           "following the level comes with a warning")
 
+    # clipped points stay in the table but out of the fit: the real sweep
+    # of 4 December, whose top two levels clipped at 0.2 V/div, read
+    # H3 and H5 as "grows (slope 2)"
+    def pt(level, h3, clipped=False):
+        return {"set_vrms": level, "v1_rms": level, "clipped": clipped,
+                "harmonics": {"3": {"vrms": h3, "dbc": 0.0,
+                                    "measured": True}}}
+    pts = [pt(0.1, 1e-4), pt(0.2, 1e-4), pt(0.4, 1e-4),
+           pt(0.63, 4e-4, True), pt(1.0, 3e-2, True)]
+    row = sw.summarize(pts, orders=(3,))[0]
+    check(row["verdict"] == "fixed" and row["points"] == 3,
+          "clipped levels are left out of the verdict",
+          f"{row['verdict']}, {row['points']} of {row['of']}")
+    check(any("0.63, 1" in n for n in sw.notes("fixed", pts)),
+          "and the notes name them")
+
     # a harmonic growing as the square of the level: synthetic points
     fake = [{"v1_rms": x, "harmonics": {"2": {"vrms": 1e-4 * x * x,
                                               "dbc": 0, "measured": True}}}
@@ -196,6 +212,21 @@ def test_scpi() -> None:
               and abs(srv.gen["freq"] - before["freq"]) < 1e-9,
               "the generator is put back afterwards",
               f"output {srv.gen['output']}, {srv.gen['vpp']} Vpp")
+    finally:
+        sc.close()
+        srv.stop()
+
+    # Seen on the real instrument: from a sensitive scale a big signal
+    # clips, measures no bigger than the screen, and the autoscale crept
+    # up one step per round, to stop at 0.2 V/div for 2.83 Vpp.
+    srv = MockScope(points=20_000, ampl=1.414, vdiv=0.01, track_scale=True)
+    srv.start()
+    sc = MSO5000(f"127.0.0.1:{srv.port}", timeout=5.0)
+    try:
+        sc.vertical_autoscale(1, settle=0.0)
+        check(8 * srv.vdiv >= 2 * 1.414,
+              "autoscale climbs out of an overrange (2.83 Vpp from 10 mV/div)",
+              f"{srv.vdiv:g} V/div")
     finally:
         sc.close()
         srv.stop()
