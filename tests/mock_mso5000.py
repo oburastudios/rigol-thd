@@ -270,6 +270,10 @@ class MockScope:
                 s["wav_start"] = int(float(arg)); return True
             if sub.startswith("STOP") and not query:
                 s["wav_stop"] = int(float(arg)); return True
+            if "PRE" in up and s["wav_mode"].upper().startswith("NORM"):
+                # the screen: 1000 BYTE points, 25 codes a division
+                return reply(f"0,0,1000,1,{1.0/self.srate:.10e},"
+                             f"0.000000e+00,0,{self.vdiv/25.0:.10e},0,128")
             if "PRE" in up:
                 fmt = 0 if s["wav_format"] == "BYTE" else 1
                 return reply(
@@ -408,8 +412,22 @@ class MockScope:
         return True
 
     # -- data block + faults -------------------------------------------
+    def screen_codes(self) -> np.ndarray:
+        """What :WAV:MODE NORM, BYTE returns: off the screen pins 0/255.
+        The screen of a running scope is live, whatever the deep record."""
+        amp = self.ampl
+        t = np.arange(1000) / self.srate
+        v = amp * np.sin(2 * np.pi * self.f0 * t)
+        c = np.round(v / (self.vdiv / 25.0)) + 128
+        return np.clip(c, 0, 255).astype(np.uint8)
+
     def _send_data(self, conn: socket.socket) -> bool:
         s = self._state
+        if s["wav_mode"].upper().startswith("NORM"):
+            payload = self.screen_codes().tobytes()
+            conn.sendall(f"#9{len(payload):09d}".encode("ascii")
+                         + payload + b"\n")
+            return True
         a = max(1, int(s["wav_start"]))
         b = int(s["wav_stop"]) or self.points
         b = min(b, self.points)

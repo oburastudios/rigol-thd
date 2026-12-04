@@ -2,6 +2,34 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.3]
+
+Found on the real instrument (MSO5104, firmware 00.01.03), driven over the
+network.
+
+### Fixed
+- **The vertical autoscale gave up on a trace that left the screen.**
+  With the trace off the screen `:MEASure:ITEM? VPP` (and VMAX, VMIN)
+  answer 9.9E37, and the loop stopped where it was: a level sweep kept
+  0.2 V/div for a 2.83 Vpp top level, and a single measurement kept
+  50 mV/div with a 196 mV offset (THD 35 %). The autoscale now works on
+  the 1000-point screen record (`:WAVeform:MODE NORMal`, BYTE, about half
+  a second): codes pinned at 0 or 255 mean off the screen, which zeroes
+  the offset and opens the scale 2.5x; otherwise the scale and offset
+  come from the trace itself. The `:MEASure` method stays as a fallback.
+- **The automatic set-up could take a stale frequency.** `:MEASure`
+  answered 1 kHz for a 386 Hz signal right after RUN. The frequency now
+  comes from the screen record (FFT peak, needs 4 cycles and 8 points a
+  cycle on screen), with the measurement as a fallback.
+- `--help` crashed (a bare `%` in the `--state-file` help); a test now
+  formats the whole help.
+
+### Notes
+- Over Ethernet a sweep step takes about 12 s on a Pi 3 (set-up 2 s,
+  reading 0.5 s, analysis 9 s, most of it the sine fit). The 50 s steps
+  seen before came from a lossy Wi-Fi link: delays of 4, 8 and 16 s are
+  TCP retransmission back-off.
+
 ## [2.4.2]
 
 ### Fixed

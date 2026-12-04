@@ -226,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --web: file the interface stores its settings "
                         "in (default /var/lib/rigol-thd/settings.json, "
                         "~/.config/rigol-thd/settings.json, or "
-                        "%APPDATA%\\rigol-thd\\settings.json on Windows)")
+                        "%%APPDATA%%\\rigol-thd\\settings.json on Windows)")
     g.add_argument("--benchmark", nargs="?", const=1_000_000, type=int,
                    metavar="POINTS",
                    help="time the analysis on this machine "

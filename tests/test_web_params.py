@@ -97,13 +97,21 @@ def main() -> int:
     print("command line <-> web interface parameter check")
     print("=" * 76)
     parser = build_parser()
+    # argparse %-formats every help text: a bare % (as in %APPDATA%) made
+    # --help crash from the first release on
+    try:
+        parser.format_help()
+        help_ok = True
+    except (ValueError, TypeError) as exc:
+        help_ok = False
+        print(f"  FAIL  --help crashes: {exc}")
     opts = [a.option_strings[0] for g in parser._action_groups
             for a in g._group_actions if a.option_strings]
 
     keys = cfg_keys()
     ids = form_ids()
     saved = set(DEFAULTS["measure"])
-    fails = 0
+    fails = 0 if help_ok else 1
 
     unknown = [o for o in opts if o not in MAPPED and o not in EXEMPT]
     if unknown:

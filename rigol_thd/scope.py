@@ -660,7 +660,46 @@ class MSO5000:
         return (float("nan")
                 if (not math.isfinite(val) or abs(val) > 1e30) else val)
 
+    # -- the screen record: fast, and it sees an overrange ---------------
+    # On an MSO5104 (firmware 00.01.03) every :MEASure:ITEM? takes 4-8 s,
+    # answers 9.9E37 once the trace leaves the screen and may give a value
+    # from before the last change.  The 1000-point screen record reads in
+    # about half a second, and its BYTE codes pin at 0 / 255 when the
+    # signal is off the screen.
+    def screen(self, ch: int) -> tuple[float, np.ndarray, bool]:
+        """(sample rate, volts, off the screen?) of the displayed trace."""
+        fs, v, meta = self.read_waveform(ch, mode="NORMal", fmt="BYTE",
+                                         retries=1)
+        cmin, cmax = meta.get("code_min"), meta.get("code_max")
+        over = (cmin is not None and cmax is not None
+                and (cmin <= 1 or cmax >= 254))
+        return fs, v, bool(over)
+
+    @staticmethod
+    def screen_frequency(fs: float, v: np.ndarray) -> float:
+        """The strongest tone of a screen record; nan when it cannot tell
+        (fewer than 4 cycles, or fewer than 8 points per cycle)."""
+        n = len(v)
+        if n < 64 or not (fs > 0):
+            return float("nan")
+        x = (v - v.mean()) * np.hanning(n)
+        mag = np.abs(np.fft.rfft(x))
+        mag[0] = 0.0
+        k = int(np.argmax(mag))
+        if k < 4 or k > n / 8 or k + 1 >= len(mag):
+            return float("nan")
+        a, b, c = np.log(mag[k - 1:k + 2] + 1e-30)
+        d = 0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0.0
+        return float((k + d) * fs / n)
+
     def measure_frequency(self, ch: int, retries: int = 3) -> float:
+        try:
+            fs, v, _ = self.screen(ch)
+            f = self.screen_frequency(fs, v)
+            if math.isfinite(f) and f > 0:
+                return f
+        except ScopeError:
+            pass
         for _ in range(retries):
             f = self.measure("FREQuency", ch)
             if math.isfinite(f) and f > 0:
@@ -736,6 +775,52 @@ class MSO5000:
 
     # -- vertical autoscale ------------------------------------------------
     def vertical_autoscale(self, ch: int, fill: float = 0.80,
+                           iterations: int = 8, settle: float = 0.35) -> dict:
+        """Fill about ``fill`` of the screen, for the best use of the ADC.
+
+        Works on the screen record: about half a second a round where the
+        :MEASure items took half a minute, and an overrange shows as codes
+        pinned at the ends, where the measurements just answer 9.9E37.
+        An overrange zeroes the offset (a clipped trace has no meaningful
+        middle) and opens the scale 2.5x.  Falls back on the measurements
+        if the screen cannot be read.
+        """
+        tdiv = self.query_float(":TIMebase:MAIN:SCALe?")
+        frame = tdiv * 10.0 if math.isfinite(tdiv) and tdiv > 0 else 0.1
+        wait = max(settle, min(3.0, frame * 1.5 + 0.1))
+        for _ in range(iterations):
+            time.sleep(wait)
+            cur_scale = self.query_float(f":CHANnel{ch}:SCALe?")
+            cur_off = self.query_float(f":CHANnel{ch}:OFFSet?")
+            try:
+                _fs, v, over = self.screen(ch)
+            except ScopeError:
+                return self._autoscale_measure(ch, fill, iterations, settle)
+            if not (math.isfinite(cur_scale) and cur_scale > 0):
+                break
+            if over:
+                new_scale = _snap_up(cur_scale * 2.5, VOLT_DIVS)
+                new_off = 0.0
+            else:
+                vmax, vmin = float(np.max(v)), float(np.min(v))
+                new_scale = _snap_up(max(vmax - vmin, 1e-6) / (8.0 * fill),
+                                     VOLT_DIVS)
+                new_off = -(vmax + vmin) / 2.0
+            step = new_scale / 50.0
+            new_off = round(new_off / step) * step if step > 0 else new_off
+            same_scale = abs(new_scale - cur_scale) < 1e-12
+            same_off = abs(new_off - cur_off) <= abs(step)
+            if not same_scale:
+                self.write(f":CHANnel{ch}:SCALe {new_scale:g}")
+            if not same_off:
+                self.write(f":CHANnel{ch}:OFFSet {new_off:g}")
+            if same_scale and same_off and not over:
+                break
+            if over and same_scale and same_off:
+                break                      # at the coarsest scale already
+        return self.channel_info(ch)
+
+    def _autoscale_measure(self, ch: int, fill: float = 0.80,
                            iterations: int = 8, settle: float = 0.35) -> dict:
         """Fill about ``fill`` of the screen, for the best use of the ADC.
 
