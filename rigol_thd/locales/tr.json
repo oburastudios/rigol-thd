@@ -480,7 +480,7 @@
   "web.sweep_from": "Başlangıç (Vrms)",
   "web.sweep_level_tip": "Volt rms cinsinden seviye. Jeneratörün aralığı modele bağlı (yüksek empedansa genellikle en çok 5 Vpp, yaklaşık 1,77 Vrms); grafik ölçülen temel bileşeni kullanır.",
   "web.sweep_no_gen": "Bu bağlantıda jeneratör yok: demo kaydı jeneratörü izleyemez. Bir cihaza bağlanın ya da simülasyonu kullanın.",
-  "web.sweep_note": "Her seviyede otomatik kurulum çalışır; toplama, ortalama, harmonikler ve bant yukarıdaki ölçüm ayarlarından alınır. Dur düğmesi süpürmeyi bitirir ve jeneratörü eski haline döndürür.",
+  "web.sweep_note": "Her seviyede otomatik kurulum çalışır; toplama, ortalama, harmonikler ve bant yukarıdaki ölçüm ayarlarından alınır (sinüs fit atlanır: yorumlar FFT'den gelir). Dur düğmesi süpürmeyi bitirir ve jeneratörü eski haline döndürür.",
   "web.sweep_progress": "{n} seviyenin {i} tanesi tamam",
   "web.sweep_run": "Süpürmeyi başlat",
   "web.sweep_scale": "Dikey ölçek",

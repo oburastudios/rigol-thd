@@ -2,6 +2,22 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.4]
+
+### Changed
+- **The level sweep skips the sine fit.** The verdicts come from the FFT
+  harmonics alone; the fit only added a second opinion per point and took
+  9 of the ~13 s a level takes on a Pi 3. Measurements outside the sweep
+  keep it as set.
+
+### Notes
+- First clean sweeps on the real instrument (MSO5104, generator 1 to
+  CH1, 0.1-1 Vrms, scale held at 0.5 V/div): H3-H5 hold 150-600 uV
+  whatever the level, i.e. the floor of the measurement itself, about
+  -55 to -65 dBc per harmonic, THD about 0.2 % at 0.4-1 Vrms. AVER 64
+  lowered the noise (25 to 15 uV a bin) but not these spurs, at three
+  times the time: HRES is the better choice. README has the numbers.
+
 ## [2.4.3]
 
 Found on the real instrument (MSO5104, firmware 00.01.03), driven over the

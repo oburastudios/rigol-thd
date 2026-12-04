@@ -1001,8 +1001,17 @@ lifts it clear.
 **In the web interface** the *Level sweep* card takes the generator (1 or
 2), the frequency, the start and stop levels in volts rms, the number of
 (logarithmic) steps, a settling time and the vertical scale (held by
-default). Everything else (acquisition,
-averages, harmonics, band, sine fit) comes from the measurement settings.
+default). Everything else (acquisition, averages, harmonics, band) comes
+from the measurement settings. The sine fit is skipped: the verdicts come
+from the FFT harmonics, and on a Pi 3 the fit is 9 of the ~13 s a level
+takes.
+
+On the MSO5104 used in development, with the generator wired straight to
+CH1, the floor of the measurement itself is about -55 to -65 dBc per
+harmonic (THD about 0.2 %) at 0.4-1 Vrms on 0.5 V/div: H3-H5 hold their
+absolute level (150-600 uV) whatever the level. Averaging (AVER 64) lowers
+the noise but not these spurs, and is three times slower; keep HRES.
+Distortion below that needs a notch in front of the input.
 The chart shows H2, H3 and THD+N in dBc against the measured fundamental;
 below it are one sentence per harmonic, the table, and CSV/JSON downloads.
 *Stop* ends the sweep after the current level.

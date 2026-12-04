@@ -345,7 +345,7 @@ def test_web() -> None:
         check(s["can_sweep"] is True, "the simulation can")
         _http(base, "/api/sweep", {
             "harmonics": 8, "cycles": 100, "max_mem": 50_000,
-            "sinefit": False,
+            "sinefit": True,           # asked for, and still left out
             "sweep": {"start": 0.1, "stop": 1.0, "steps": 4, "freq": 500,
                       "settle": 0}})
         t0 = time.time()
@@ -370,6 +370,10 @@ def test_web() -> None:
         check(s["task"] is None and s["task_id"] >= 1,
               "the progress dialog's job is cleared when it ends",
               f"task_id {s['task_id']}")
+        r = _http(base, "/api/result")
+        res = r.get("result", r) if isinstance(r, dict) else {}
+        check(not res.get("fit"), "a sweep skips the sine fit",
+              "no fit" if not res.get("fit") else "fit present")
         csv = _http(base, "/api/download/sweep")
         check(csv.startswith("set_vrms,") and csv.count("\n") == 5,
               "the CSV download", f"{csv.count(chr(10))} lines")

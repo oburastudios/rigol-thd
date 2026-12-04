@@ -233,6 +233,12 @@ def suspect(points: list[dict]) -> set[int]:
     return out
 
 
+#: The verdicts come from the FFT harmonics alone; the sine fit only adds
+#: a second opinion per point, and on a Pi 3 it is 9 of the ~13 s a
+#: level takes.  A sweep runs without it.
+SWEEP_ANALYSIS = {"sinefit": False}
+
+
 def run_level_sweep(sc, levels: list[float],
                     measure: Callable[[float], tuple],
                     *, source: int = 1, freq: float = 1000.0,

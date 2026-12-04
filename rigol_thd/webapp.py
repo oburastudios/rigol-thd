@@ -312,7 +312,8 @@ class AppState:
                     sc.io.set_timeout(float(p["timeout"]))
                 except Exception:
                     pass
-            analysis = dict(p["analysis"], f0=None)
+            from .sweep import SWEEP_ANALYSIS
+            analysis = dict(p["analysis"], f0=None, **SWEEP_ANALYSIS)
 
             fixed = scale == "fixed"
             with self.lock:

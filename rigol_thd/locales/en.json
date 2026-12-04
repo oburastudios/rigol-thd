@@ -480,7 +480,7 @@
   "web.sweep_from": "From (Vrms)",
   "web.sweep_level_tip": "Level in volts rms. The generator's range depends on the model (typically up to 5 Vpp, about 1.77 Vrms, into high impedance); the measured fundamental is what the chart uses.",
   "web.sweep_no_gen": "This connection has no generator: a demo recording cannot follow one. Connect to an instrument, or use the simulation.",
-  "web.sweep_note": "The automatic setup runs at every level; acquisition, averages, harmonics and band come from the measurement settings above. Stop ends the sweep and puts the generator back as it was.",
+  "web.sweep_note": "The automatic setup runs at every level; acquisition, averages, harmonics and band come from the measurement settings above (the sine fit is skipped: the verdicts come from the FFT). Stop ends the sweep and puts the generator back as it was.",
   "web.sweep_progress": "level {i} of {n} done",
   "web.sweep_run": "Run sweep",
   "web.sweep_scale": "Vertical scale",

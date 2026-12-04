@@ -358,7 +358,8 @@ def _run_sweep(scope, args) -> int:
     start, stop, steps = parse_range(args.sweep_level)
     levels = level_steps(start, stop, steps)
     talk = not (args.quiet or args.json_stdout)
-    analysis = dict(_analyze_args(args), f0=None)
+    from .sweep import SWEEP_ANALYSIS
+    analysis = dict(_analyze_args(args), f0=None, **SWEEP_ANALYSIS)
 
     fixed = args.sweep_scale == "fixed"
     if args.vdiv is not None:
